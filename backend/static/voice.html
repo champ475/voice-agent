@@ -58,9 +58,12 @@
   import { Conversation } from "https://esm.sh/@elevenlabs/client@1.38.0";
 
   const AGENT_ID = "__AGENT_ID__";
-  const DEFAULT_CONN = "__CONN__";     // websocket (default) or webrtc
+  // WebRTC first (works best inside Android WebViews), WebSocket as the fallback.
+  // Override for testing: /voice?conn=websocket
+  const forced = new URLSearchParams(location.search).get("conn");
+  const ORDER = forced === "websocket" ? ["websocket", "webrtc"] : ["webrtc", "websocket"];
   const $ = (id) => document.getElementById(id);
-  let conv = null, busy = false, conn = DEFAULT_CONN;
+  let conv = null, busy = false;
 
   const withTimeout = (promise, ms, what) =>
     Promise.race([promise, new Promise((_, rej) => setTimeout(() => rej(new Error("TIMEOUT: " + what)), ms))]);
@@ -77,11 +80,42 @@
     p.className = role === "user" ? "you" : role === "sys" ? "sys" : "agent";
     p.textContent = (role === "user" ? "You: " : role === "sys" ? "" : "Assistant: ") + text;
     log.appendChild(p);
-    while (log.children.length > 14) log.firstChild.remove();
+    while (log.children.length > 16) log.firstChild.remove();
     log.scrollTop = log.scrollHeight;
   }
   const sys = (t) => addLine("sys", t);
   const short = (x) => { try { return (typeof x === "string" ? x : JSON.stringify(x)).slice(0, 160); } catch { return String(x); } };
+
+  // ---- diagnostics: log the browser calls that can stall inside a WebView ----
+  (function instrument() {
+    try {
+      const chrome = (navigator.userAgent.match(/Chrome\/(\d+)/) || [])[1];
+      sys("App mic permission: " + (window.__nativeMic || "n/a (not in app)"));
+      sys("WebView Chrome " + (chrome || "?") + " | AudioWorklet " + (typeof AudioWorkletNode !== "undefined" ? "yes" : "NO") +
+          " | WebRTC " + (typeof RTCPeerConnection !== "undefined" ? "yes" : "NO"));
+      const md = navigator.mediaDevices;
+      if (md && md.getUserMedia) {
+        const orig = md.getUserMedia.bind(md);
+        md.getUserMedia = async (c) => {
+          sys("mic: asking");
+          try { const st = await orig(c); sys("mic: granted"); return st; }
+          catch (e) { sys("mic: " + (e.name || e)); throw e; }
+        };
+      } else { sys("mic: navigator.mediaDevices missing"); }
+      if (navigator.permissions && navigator.permissions.query) {
+        const q = navigator.permissions.query.bind(navigator.permissions);
+        navigator.permissions.query = (d) => { sys("permissions.query " + short(d)); return q(d); };
+      }
+      const AC = window.AudioContext;
+      if (AC && AC.prototype.resume) {
+        const r = AC.prototype.resume;
+        AC.prototype.resume = function () {
+          sys("audio: resume() state=" + this.state);
+          const pr = r.call(this); pr.then(() => sys("audio: resumed"), () => {}); return pr;
+        };
+      }
+    } catch (e) { /* diagnostics must never break the page */ }
+  })();
 
   function fail(e) {
     console.error(e);
@@ -89,41 +123,50 @@
     let msg = "Could not start the assistant.";
     if (e && (e.name === "NotAllowedError" || /permission|denied/i.test(raw))) {
       msg = "Microphone is blocked. Allow microphone access for the app in Android settings.";
-    } else if (/TIMEOUT: microphone/.test(raw)) {
-      msg = "The microphone request got no answer from the Android WebView.";
-    } else if (/TIMEOUT: connecting/.test(raw)) {
-      msg = "No answer from ElevenLabs. Check the agent is public and has free minutes left.";
+    } else if (/TIMEOUT/.test(raw)) {
+      msg = "No answer from the voice service. Check the agent is public and has free minutes left.";
     } else if (raw) { msg = raw; }
-    sys("error: " + raw);
-    conn = conn === "websocket" ? "webrtc" : "websocket";      // try the other mode next time
     conv = null;
-    setState("error", "Something went wrong", msg + " Tap the mic to retry (" + conn + " mode).");
+    setState("error", "Something went wrong", msg + " Tap the mic to retry.");
+  }
+
+  async function attempt(mode) {
+    sys("connecting via " + mode + "…");
+    let cancelled = false;
+    const session = Conversation.startSession({
+      agentId: AGENT_ID,
+      connectionType: mode,
+      textOnly: false,
+      onStatusChange: (st) => !cancelled && sys("status: " + short(st)),
+      onConnect: () => { if (cancelled) return; sys("connected (" + mode + ")"); setState("listening", "Listening", "Say what you want to do. Tap the mic to stop."); },
+      onDisconnect: (d) => { if (cancelled) return; sys("disconnected: " + short(d)); conv = null; setState("idle", "Tap to talk", "Try: “Show me details about this offer”"); },
+      onModeChange: ({ mode: m }) => {
+        if (cancelled) return;
+        if (m === "speaking") setState("speaking", "Speaking", "Tap the mic to stop");
+        else setState("listening", "Listening", "Tap the mic to stop");
+      },
+      onMessage: ({ role, message }) => message && addLine(role, message),
+      onError: (m, ctx) => sys("onError: " + short(m) + (ctx ? " " + short(ctx) : "")),
+    });
+    // if it eventually connects after we gave up, shut that orphan session down
+    session.then((c) => { if (cancelled) c.endSession().catch(() => {}); }, () => {});
+    try { return await withTimeout(session, 15000, "connecting via " + mode); }
+    catch (e) { cancelled = true; throw e; }
   }
 
   async function start() {
     if (!AGENT_ID) { setState("error", "Voice not set up", "The server has no ELEVENLABS_AGENT_ID configured."); return; }
-    setState("connecting", "Connecting…", "Mode: " + conn);
-    sys("1/3 asking for the microphone…");
-    try {
-      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error("This WebView has no microphone support (needs https).");
-      const probe = await withTimeout(navigator.mediaDevices.getUserMedia({ audio: true }), 10000, "microphone");
-      probe.getTracks().forEach((t) => t.stop());
-      sys("2/3 microphone OK. connecting to ElevenLabs (" + conn + ")…");
-      conv = await withTimeout(Conversation.startSession({
-        agentId: AGENT_ID,
-        connectionType: conn,
-        textOnly: false,
-        onStatusChange: (st) => sys("status: " + short(st)),
-        onConnect: () => { sys("3/3 connected"); setState("listening", "Listening", "Say what you want to do. Tap the mic to stop."); },
-        onDisconnect: (d) => { sys("disconnected: " + short(d)); conv = null; setState("idle", "Tap to talk", "Try: “Show me details about this offer”"); },
-        onModeChange: ({ mode }) => {
-          if (mode === "speaking") setState("speaking", "Speaking", "Tap the mic to stop");
-          else setState("listening", "Listening", "Tap the mic to stop");
-        },
-        onMessage: ({ role, message }) => message && addLine(role, message),
-        onError: (m, ctx) => { sys("onError: " + short(m) + (ctx ? " " + short(ctx) : "")); },
-      }), 20000, "connecting to ElevenLabs");
-    } catch (e) { fail(e); }
+    setState("connecting", "Connecting…", "One moment");
+    let last = null;
+    for (const mode of ORDER) {
+      try { conv = await attempt(mode); return; }
+      catch (e) {
+        last = e;
+        sys(mode + " failed: " + ((e && e.message) || short(e)));
+        if (e && (e.name === "NotAllowedError" || /permission|denied/i.test(String(e.message)))) break;  // retrying won't help
+      }
+    }
+    fail(last);
   }
 
   async function stop() {
@@ -139,7 +182,7 @@
   });
   window.addEventListener("pagehide", () => { conv?.endSession(); });
   window.addEventListener("error", (ev) => sys("page error: " + ev.message));
-  window.addEventListener("unhandledrejection", (ev) => sys("promise error: " + short(ev.reason && ev.reason.message || ev.reason)));
+  window.addEventListener("unhandledrejection", (ev) => sys("promise error: " + short((ev.reason && ev.reason.message) || ev.reason)));
 </script>
 </body>
 </html>

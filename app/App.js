@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
-  ActivityIndicator, AppState, BackHandler, Modal, PermissionsAndroid, Platform,
+  ActivityIndicator, AppState, BackHandler, Linking, Modal, PermissionsAndroid, Platform,
   Pressable, ScrollView, StatusBar, StyleSheet, Text, View,
 } from "react-native";
 import Slider from "@react-native-community/slider";
@@ -217,14 +217,20 @@ function ConfirmDialog({ pending, call }) {
   );
 }
 
-function VoicePanel({ onClose, activity }) {
+function VoicePanel({ onClose, activity, micStatus }) {
   const [reload, setReload] = useState(0);
   const [failed, setFailed] = useState(false);
   return (
     <View style={s.voice}>
       <View style={s.voiceHead}>
         <Text style={s.voiceTitle}>Voice assistant</Text>
-        <Pressable onPress={onClose} hitSlop={12}><Text style={s.voiceClose}>Close ✕</Text></Pressable>
+        <View style={{ flexDirection: "row", gap: 18 }}>
+          {/* Fallback: the same voice page in the phone's browser. State still syncs live to this screen. */}
+          <Pressable onPress={() => Linking.openURL(BACKEND_URL + "/voice")} hitSlop={12}>
+            <Text style={s.voiceClose}>Open in browser ↗</Text>
+          </Pressable>
+          <Pressable onPress={onClose} hitSlop={12}><Text style={s.voiceClose}>Close ✕</Text></Pressable>
+        </View>
       </View>
       {activity?.length > 0 && (
         <View style={s.activity}>
@@ -247,6 +253,7 @@ function VoicePanel({ onClose, activity }) {
           javaScriptEnabled domStorageEnabled originWhitelist={["*"]}
           mediaPlaybackRequiresUserAction={false} allowsInlineMediaPlayback
           mediaCapturePermissionGrantType="grant"
+          injectedJavaScriptBeforeContentLoaded={`window.__nativeMic = ${JSON.stringify(micStatus || "unknown")}; true;`}
           onError={() => setFailed(true)} onHttpError={() => setFailed(true)}
         />
       )}
@@ -259,6 +266,7 @@ function Main() {
   const insets = useSafeAreaInsets();
   const { state, live, notice, error, call } = useLoan();
   const [voiceOpen, setVoiceOpen] = useState(false);
+  const [micStatus, setMicStatus] = useState("unknown");
   const [sliderValue, setSliderValue] = useState(null);
 
   useEffect(() => { if (state) setSliderValue(state.amount); }, [state?.amount]);
@@ -275,6 +283,7 @@ function Main() {
   const openVoice = async () => {
     if (Platform.OS === "android") {
       const r = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.RECORD_AUDIO);
+      setMicStatus(r);
       if (r !== PermissionsAndroid.RESULTS.GRANTED) return;
     }
     setVoiceOpen(true);
@@ -362,7 +371,7 @@ function Main() {
         </>
       )}
 
-      {voiceOpen && <VoicePanel onClose={() => setVoiceOpen(false)} activity={state.activity} />}
+      {voiceOpen && <VoicePanel onClose={() => setVoiceOpen(false)} activity={state.activity} micStatus={micStatus} />}
 
       {!closed && (
         <View style={[s.bottom, { paddingBottom: Math.max(insets.bottom, 12) }]}>
