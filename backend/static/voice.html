@@ -39,6 +39,7 @@
   #log p.you { color: var(--muted); }
   #log p.agent { color: var(--text); }
   #log p.empty { color: var(--muted); }
+  #log p.sys { color: #7d7d86; font-family: ui-monospace, Menlo, monospace; font-size: 11px; word-break: break-word; }
 </style>
 </head>
 <body data-state="idle">
@@ -57,9 +58,12 @@
   import { Conversation } from "https://esm.sh/@elevenlabs/client@1.38.0";
 
   const AGENT_ID = "__AGENT_ID__";
-  const CONN = "__CONN__";            // websocket (default) or webrtc
+  const DEFAULT_CONN = "__CONN__";     // websocket (default) or webrtc
   const $ = (id) => document.getElementById(id);
-  let conv = null, busy = false;
+  let conv = null, busy = false, conn = DEFAULT_CONN;
+
+  const withTimeout = (promise, ms, what) =>
+    Promise.race([promise, new Promise((_, rej) => setTimeout(() => rej(new Error("TIMEOUT: " + what)), ms))]);
 
   function setState(state, label, hint) {
     document.body.dataset.state = state;
@@ -70,41 +74,55 @@
     const log = $("log");
     log.querySelector(".empty")?.remove();
     const p = document.createElement("p");
-    p.className = role === "user" ? "you" : "agent";
-    p.textContent = (role === "user" ? "You: " : "Assistant: ") + text;
+    p.className = role === "user" ? "you" : role === "sys" ? "sys" : "agent";
+    p.textContent = (role === "user" ? "You: " : role === "sys" ? "" : "Assistant: ") + text;
     log.appendChild(p);
-    while (log.children.length > 12) log.firstChild.remove();
+    while (log.children.length > 14) log.firstChild.remove();
     log.scrollTop = log.scrollHeight;
   }
+  const sys = (t) => addLine("sys", t);
+  const short = (x) => { try { return (typeof x === "string" ? x : JSON.stringify(x)).slice(0, 160); } catch { return String(x); } };
+
   function fail(e) {
     console.error(e);
+    const raw = (e && e.message) ? e.message : short(e);
     let msg = "Could not start the assistant.";
-    if (e && (e.name === "NotAllowedError" || /permission|denied/i.test(String(e.message)))) {
-      msg = "Microphone is blocked. Allow microphone access for this app in Android settings.";
-    } else if (e && e.message) { msg = e.message; }
+    if (e && (e.name === "NotAllowedError" || /permission|denied/i.test(raw))) {
+      msg = "Microphone is blocked. Allow microphone access for the app in Android settings.";
+    } else if (/TIMEOUT: microphone/.test(raw)) {
+      msg = "The microphone request got no answer from the Android WebView.";
+    } else if (/TIMEOUT: connecting/.test(raw)) {
+      msg = "No answer from ElevenLabs. Check the agent is public and has free minutes left.";
+    } else if (raw) { msg = raw; }
+    sys("error: " + raw);
+    conn = conn === "websocket" ? "webrtc" : "websocket";      // try the other mode next time
     conv = null;
-    setState("error", "Something went wrong", msg);
+    setState("error", "Something went wrong", msg + " Tap the mic to retry (" + conn + " mode).");
   }
 
   async function start() {
     if (!AGENT_ID) { setState("error", "Voice not set up", "The server has no ELEVENLABS_AGENT_ID configured."); return; }
-    setState("connecting", "Connecting…", "One moment");
+    setState("connecting", "Connecting…", "Mode: " + conn);
+    sys("1/3 asking for the microphone…");
     try {
-      const probe = await navigator.mediaDevices.getUserMedia({ audio: true });   // clear error if mic is denied
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error("This WebView has no microphone support (needs https).");
+      const probe = await withTimeout(navigator.mediaDevices.getUserMedia({ audio: true }), 10000, "microphone");
       probe.getTracks().forEach((t) => t.stop());
-      conv = await Conversation.startSession({
+      sys("2/3 microphone OK. connecting to ElevenLabs (" + conn + ")…");
+      conv = await withTimeout(Conversation.startSession({
         agentId: AGENT_ID,
-        connectionType: CONN,
+        connectionType: conn,
         textOnly: false,
-        onConnect: () => setState("listening", "Listening", "Say what you want to do. Tap the mic to stop."),
-        onDisconnect: () => { conv = null; setState("idle", "Tap to talk", "Try: “Show me details about this offer”"); },
+        onStatusChange: (st) => sys("status: " + short(st)),
+        onConnect: () => { sys("3/3 connected"); setState("listening", "Listening", "Say what you want to do. Tap the mic to stop."); },
+        onDisconnect: (d) => { sys("disconnected: " + short(d)); conv = null; setState("idle", "Tap to talk", "Try: “Show me details about this offer”"); },
         onModeChange: ({ mode }) => {
           if (mode === "speaking") setState("speaking", "Speaking", "Tap the mic to stop");
           else setState("listening", "Listening", "Tap the mic to stop");
         },
         onMessage: ({ role, message }) => message && addLine(role, message),
-        onError: (m) => fail(new Error(typeof m === "string" ? m : "Connection error")),
-      });
+        onError: (m, ctx) => { sys("onError: " + short(m) + (ctx ? " " + short(ctx) : "")); },
+      }), 20000, "connecting to ElevenLabs");
     } catch (e) { fail(e); }
   }
 
@@ -120,6 +138,8 @@
     try { conv ? await stop() : await start(); } finally { busy = false; }
   });
   window.addEventListener("pagehide", () => { conv?.endSession(); });
+  window.addEventListener("error", (ev) => sys("page error: " + ev.message));
+  window.addEventListener("unhandledrejection", (ev) => sys("promise error: " + short(ev.reason && ev.reason.message || ev.reason)));
 </script>
 </body>
 </html>

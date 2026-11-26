@@ -28,6 +28,7 @@ function useLoan() {
   const [state, setState] = useState(null);
   const [live, setLive] = useState(false);
   const [notice, setNotice] = useState(null);
+  const [error, setError] = useState(null);
   const noticeTimer = useRef(null);
 
   const say = useCallback((msg) => {
@@ -48,7 +49,12 @@ function useLoan() {
   }, [say]);
 
   const refresh = useCallback(async () => {
-    try { setState(await (await fetch(BACKEND_URL + "/api/state")).json()); } catch (e) {}
+    try {
+      const r = await fetch(BACKEND_URL + "/api/state");
+      if (!r.ok) throw new Error("Server answered HTTP " + r.status);
+      setState(await r.json());
+      setError(null);
+    } catch (e) { setError(String((e && e.message) || e)); }
   }, []);
 
   useEffect(() => {
@@ -63,10 +69,11 @@ function useLoan() {
     connect();
     refresh();
     const sub = AppState.addEventListener("change", (st) => { if (st === "active") refresh(); });
-    return () => { closed = true; clearTimeout(timer); ws && ws.close(); sub.remove(); };
+    const poll = setInterval(refresh, 5000);   // keeps retrying while the server wakes up
+    return () => { closed = true; clearTimeout(timer); clearInterval(poll); ws && ws.close(); sub.remove(); };
   }, [refresh]);
 
-  return { state, live, notice, call };
+  return { state, live, notice, error, call };
 }
 
 // ---------- small components ----------
@@ -250,7 +257,7 @@ function VoicePanel({ onClose, activity }) {
 // ---------- main screen ----------
 function Main() {
   const insets = useSafeAreaInsets();
-  const { state, live, notice, call } = useLoan();
+  const { state, live, notice, error, call } = useLoan();
   const [voiceOpen, setVoiceOpen] = useState(false);
   const [sliderValue, setSliderValue] = useState(null);
 
@@ -278,6 +285,11 @@ function Main() {
       <View style={[s.root, { alignItems: "center", justifyContent: "center", backgroundColor: C.black }]}>
         <ActivityIndicator color={C.lilac} size="large" />
         <Text style={s.waking}>Connecting to the server…{"\n"}The first start can take up to a minute.</Text>
+        <Text style={s.wakingUrl}>{BACKEND_URL}</Text>
+        {BACKEND_URL.includes("YOUR-APP") && (
+          <Text style={s.wakingErr}>config.js still has the placeholder URL. Set BACKEND_URL to your deployed server, save, then reload the app.</Text>
+        )}
+        {error && <Text style={s.wakingErr}>Last error: {error}</Text>}
       </View>
     );
   }
@@ -373,6 +385,8 @@ export default function App() {
 const s = StyleSheet.create({
   root: { flex: 1, backgroundColor: C.body },
   waking: { color: C.muted, textAlign: "center", marginTop: 18, lineHeight: 22 },
+  wakingUrl: { color: "#6f6f76", textAlign: "center", marginTop: 14, fontSize: 12, paddingHorizontal: 24 },
+  wakingErr: { color: "#ff9d9d", textAlign: "center", marginTop: 10, fontSize: 13, lineHeight: 19, paddingHorizontal: 24 },
 
   header: { backgroundColor: C.black, paddingHorizontal: 20, paddingBottom: 14 },
   headerTop: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
