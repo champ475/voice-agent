@@ -1,0 +1,15 @@
+# Render "Blueprint": New + > Blueprint > pick your GitHub repo. Free plan, no card needed.
+services:
+  - type: web
+    name: loan-voice-backend
+    runtime: python
+    plan: free
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.3
+      - key: ELEVENLABS_AGENT_ID
+        sync: false        # you paste this in the Render dashboard (Step 3)
