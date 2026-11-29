@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Design approved 2026-11-30; implementation in progress (see `IMPLEMENTATION_PLAN.md`) |
+| **Status** | Implemented as a prototype on 2026-11-30 (see `IMPLEMENTATION_PLAN.md`); 50 automated tests; vendor assumptions still to be confirmed on a device (`SPIKES.md`) |
 | **Supersedes** | `ARCHITECTURE_v1_prototype.md` (single loan app, domain logic inside the platform) |
 | **Scope** | A voice assistant that fintech apps embed without sharing data and without custom tools per customer |
 | **Proof apps** | Loan offers app and a PayTM-style UPI app, two APKs, two backends, **the same 9 tools and the same agent** |
@@ -156,7 +156,9 @@ Rejected: deriving tools by reading the UI (unreliable in fintech), one agent pe
 4. Receive an API key. No platform change, no new tool, no new agent.
 
 ## 10. Verification
-- Contract test: tool definitions come from one file and hash identically for every tenant.
-- Boundary test: `platform/` contains no tenant vocabulary.
-- Policy and confirmation unit tests; headless end-to-end run of the same tool calls against both manifests.
-- Device test with both APKs against the same agent.
+- Contract test: the 9 tool definitions live in one file (`platform/agent/tools.json`) and match the gateway and the voice page exactly; tenants cannot define tools.
+- Boundary test: `platform/` contains no tenant vocabulary (it caught three leaks while building).
+- Policy, confirmation and API unit tests.
+- End-to-end tests start the platform and the tenant backends as separate processes and drive a fake page and fake app: loan flows, payments flows, and both tenants on one platform at the same time (isolation of vocabulary, confirmation tokens and audit).
+- Evidence for "no platform change per tenant": `git diff 27f5b88 -- platform` (excluding tests) is empty after the payments app was added.
+- Still to do on a device with both APKs: the checklist in `SPIKES.md`.

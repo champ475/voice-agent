@@ -1,125 +1,86 @@
-# Voice-controlled loan app (agentic AI prototype)
+# Voice agent as a service (agentic AI prototype)
 
-Architecture, design decisions and alternatives: see [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+A voice assistant that fintech apps can add **without sharing their data and without custom tools per customer**. Two different apps prove it: a loan-offers app and a PayTM-style UPI app, both driven by the **same 9 tools and the same ElevenLabs agent**.
 
-Say "change the loan amount to 40,000" and the slider moves. A voice agent (ElevenLabs) calls **tools on an MCP server**; the server updates the loan state and **pushes it to the phone over a WebSocket**. The app embeds no voice SDK; voice lives in an isolated WebView. If voice goes down, the rest of the app keeps working.
-
-```
-Phone (Expo app)  ──audio via WebView page──▶  ElevenLabs agent (STT + LLM + TTS)
-   ▲   │ REST (touch)                                   │ MCP (HTTPS) tool calls
-   │   ▼                                                ▼
-   └── WebSocket (live state) ◀──────────  Python backend (FastAPI + FastMCP, mock data)
-```
+Design, decisions and alternatives: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). Build plan: [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md). Every change with date and time: [`CHANGELOG.md`](CHANGELOG.md).
 
 ```
-loan-voice/
-├── backend/        Python: MCP server, REST, WebSocket, voice page, mock loan logic
-├── app/            Expo (React Native) Android app
-├── elevenlabs/     agent_setup.md: system prompt + dashboard steps
-└── render.yaml     one-click deploy config for Render (free)
+ Tenant app (own login, own data)            PLATFORM gateway (generic)                ElevenLabs (1 shared agent)
+ ┌───────────────────────────┐              ┌───────────────────────────┐             ┌──────────────────┐
+ │ UI + tenant backend       │              │ manifest registry          │             │ STT / LLM / TTS  │
+ │ bridge handlers           │◄─postMessage─┤ policy + confirmation      │             │ 9 client tools   │
+ │ WebView: /voice page ─────┼─HTTPS───────►│ /v1/invoke, audit          │             └────────▲─────────┘
+ └───────────────────────────┘              └───────────────────────────┘                      │ audio + tool calls
+                  └────────────── voice page ◄─────────────────────────────────────────────────┘
 ```
 
-## Why the backend must be hosted
-ElevenLabs' servers call your MCP server, so it needs a public HTTPS URL (not `localhost`). The microphone in the WebView also needs HTTPS. Render's free plan does this with no card.
+```
+platform/            the product: gateway (FastAPI), voice page, host SDK, agent prompt and tool list, tests
+tenants/loan_app/    customer 1: backend (own data and rules), manifest.json, Expo app
+tenants/pay_app/     customer 2: backend (mock UPI wallet), manifest.json, Expo app
+docs/                architecture v2, implementation plan, vendor assumptions (SPIKES), v1 design
+```
 
----
+**The promise, enforced by tests:** the platform has no tenant words in it, tenants cannot define tools, and the second app was added with zero changes under `platform/`.
 
-## Step 1: Put the project on GitHub
+## Run the tests (no phone, no ElevenLabs needed)
 ```bash
-cd loan-voice
-git init && git add . && git commit -m "Loan voice demo"
-# create an empty repo on github.com, then:
-git remote add origin https://github.com/<you>/loan-voice.git
-git branch -M main && git push -u origin main
+cd platform
+pip install -r requirements.txt pytest
+pip install -r ../tenants/loan_app/backend/requirements.txt
+python -m pytest -q          # 50 tests: engine, confirmation, contract, and both apps end to end
 ```
+The end-to-end tests start the platform and the tenant backends as **separate processes** and drive them the way the voice page and the app would.
 
-## Step 2: Deploy the backend on Render
-1. Sign up at render.com with your GitHub account.
-2. **New +** → **Blueprint** → pick the repo → **Apply**. (It reads `render.yaml`.)
-   - Prefer manual? **New + → Web Service**, Root Directory `backend`, Build `pip install -r requirements.txt`, Start `uvicorn main:app --host 0.0.0.0 --port $PORT`, plan **Free**, env var `PYTHON_VERSION=3.12.3`.
-3. When the deploy is live, note your URL, e.g. `https://loan-voice-backend.onrender.com`.
-4. Check it: open `<url>/health`. You should see `{"status":"ok","voice_configured":false}`.
+## Deploy (three separate services + two APKs)
+Any host that runs Python works (Railway or Render). Create three services from this repo:
 
-## Step 3: Create the ElevenLabs agent
-Follow **`elevenlabs/agent_setup.md`** (system prompt, first message, adding the MCP server at `<url>/mcp`, copying the agent ID).
+| Service | Root directory | Start command | Environment |
+|---|---|---|---|
+| Platform | `platform` | `uvicorn gateway.main:app --host 0.0.0.0 --port $PORT` | `TENANT_KEYS=loan=<secret1>,pay=<secret2>`, `PLATFORM_SECRET=<random>`, `PUBLIC_URL=https://<platform-url>`, `ELEVENLABS_AGENT_ID=agent_...` (optional `ELEVENLABS_API_KEY` for a private agent) |
+| Loan backend | `tenants/loan_app/backend` | `uvicorn main:app --host 0.0.0.0 --port $PORT` | `PLATFORM_URL=https://<platform-url>`, `PLATFORM_TENANT_KEY=<secret1>` |
+| Pay backend | `tenants/pay_app/backend` | `uvicorn main:app --host 0.0.0.0 --port $PORT` | `PLATFORM_URL=https://<platform-url>`, `PLATFORM_TENANT_KEY=<secret2>` |
 
-Then in Render → your service → **Environment** → add `ELEVENLABS_AGENT_ID = agent_...` → save (it redeploys).
-`<url>/health` should now say `"voice_configured": true`.
+`render.yaml` describes the same three services for Render. Each backend registers its manifest with the platform at start-up; check `<backend>/health` shows `"platform_registered": true`.
 
-## Step 4: Test voice in a desktop browser first (no app needed)
-1. In Chrome open `<url>/voice`, tap the mic, allow the microphone, say **"Set the loan amount to 2 lakh"**.
-2. In another tab open `<url>/api/state`, refresh. `"amount"` should be `200000`.
-3. `<url>/api/audit` lists every action (`source: voice` or `app`).
+## One-time agent setup
+Follow [`platform/agent/agent_setup.md`](platform/agent/agent_setup.md): create one agent, paste `base_prompt.md`, add the 9 all-string client tools. The first device test also checks the vendor assumptions listed in [`docs/SPIKES.md`](docs/SPIKES.md).
 
-If this works, the hard part (voice → MCP → state) is done. If not, see Troubleshooting.
-
-## Step 5: Run the app
+## Build the two apps
 ```bash
-cd app
-# edit config.js: set BACKEND_URL to your Render URL
-npm install
-npx expo start
+bash platform/sdk/sync.sh                      # copies the host SDK into both apps (already done in the repo)
+cd tenants/loan_app/app && npm install         # edit config.js: BACKEND_URL = loan backend URL
+cd ../../pay_app/app && npm install            # edit config.js: BACKEND_URL = pay backend URL
+npx expo start                                 # run with Expo Go, or build the APK:
+npm install -g eas-cli && eas login && eas build -p android --profile preview
 ```
-Install **Expo Go** on your Android phone and scan the QR code (phone and laptop on the same Wi-Fi). Tap the mic, say what you like.
-
-## Step 6: Build the APK to share
-```bash
-npm install -g eas-cli
-eas login                       # free account at expo.dev
-eas build -p android --profile preview
-```
-The first run asks to create/link a project: say yes. After the cloud build (typically 10 to 30 minutes on the free plan) you get a download link and QR for the `.apk`. Send that link. Testers allow "Install unknown apps" and install.
-
-## Step 7: Keep the backend awake for evaluators
-Render's free service sleeps after ~15 minutes idle and takes up to a minute to wake. Before sharing, open `<url>/health` yourself. For a longer demo window, add a free monitor (e.g. UptimeRobot) that requests `<url>/health` every 5 minutes.
-
----
+Do the build once per app. The two APKs install side by side (`com.demo.loanvoice`, `com.demo.payvoice`).
 
 ## Demo script
-| Say | What happens |
-|---|---|
-| "Change the loan amount to 40,000" | Slider and EMIs update (Milestone 1) |
-| "Make it 2 and a half lakh" | Converts to 250000 |
-| "Set it to 10 lakh" | Rejected: above the ₹3,50,000 maximum, agent explains the range |
-| "Increase it by 25 thousand" | Relative change |
-| "Show me details about this offer" | Details screen opens, agent summarises (Milestone 2) |
-| "Show the 24 month offer details" | Opens the other offer |
-| "Go back" / "Show all offers" | Navigation |
-| "Which offer is cheaper?" | Compares interest and EMI |
-| "What is an EMI?" | Explains the term |
-| "Continue" / "Exit" | **Confirmation dialog**; nothing happens until you say yes or tap Confirm |
-| "Start over" | Resets the demo |
+| App | Say | What happens |
+|---|---|---|
+| Loan | "Change the loan amount to 40,000" | Slider and EMIs update |
+| Loan | "Set it to 10 lakh" | Rejected by the platform, range explained |
+| Loan | "Show me details about this offer" / "go back" | Navigation by voice |
+| Loan | "Continue" | Agent asks; nothing happens until you say yes or tap Confirm |
+| Pay | "What's my balance?" | Agent says to enter your PIN on screen; you tap it; ask again and it reads the balance |
+| Pay | "Open the QR scanner" / "Go to payment history" | Navigation by voice |
+| Pay | "Send 500 rupees to Rohan" | Agent asks; after yes, the PIN screen opens; you tap the PIN; payment completes (mock) |
+| Both | "What can I do here?" | `get_context`: capabilities of the current screen from the manifest |
 
-## Tools exposed over MCP (`backend/mcp_server.py`)
-`get_loan_state`, `set_loan_amount`, `adjust_loan_amount`, `select_offer`, `open_offer_details`, `show_all_offers`, `go_back`, `compare_offers`, `explain_term`, `request_continue`, `request_exit`, `confirm_pending_action`, `cancel_pending_action`, `back_to_offers`, `reset_demo`.
-
-## Agentic design points worth mentioning to the recruiter
-- **MCP for decoupling:** the app has no voice dependency; it works normally over REST if the agent or ElevenLabs is down.
-- **Server is the source of truth:** touch and voice both go through the same functions and the same state, then broadcast over WebSocket, so the UI can't drift from what the agent believes.
-- **Guardrails live in code, not the prompt:** range and step validation, relative-change checks, actions blocked after approval or exit.
-- **Two-step confirmation for high-risk actions:** `request_*` does nothing; only `confirm_pending_action` executes, and only if a request is pending (60-second expiry). A confirm without a request does nothing, and a voice confirm within 3 seconds of the request is rejected, so the agent cannot request and confirm in one turn (both tested). Set `STRICT_TAP_CONFIRM=1` on the server to make approvals tap-only.
-- **Voice-shaped tool results:** short sentences with amounts in lakh/thousand, and a `FAILED:` prefix so the model explains errors instead of pretending success.
-- **Auditable:** `/api/audit` and the on-screen "activity" lines show each tool call and its source.
-- **Honest limits:** the agent is public (anyone with the APK uses your free minutes). Production would use signed URLs per session, auth on the MCP server, and per-user state.
-
-## Run the backend locally (optional)
-```bash
-cd backend
-python -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
-uvicorn main:app --port 8000
-python smoke_test.py          # plays the agent + phone, checks all 15 tools and the guardrails
-```
-Local runs can't take voice (ElevenLabs can't reach localhost; the WebView needs HTTPS). Use a tunnel such as `cloudflared tunnel --url http://localhost:8000` if you want that.
+## Add a new business (what the product promises)
+1. Write `manifest.json` (screens, controls, actions, queries, glossary, prompt fragment).
+2. Register handlers that wrap the app's own functions (`createRouter`), publish `context`.
+3. Add a backend route that mints a voice session with your API key.
+4. No platform change, no new tool, no new agent.
 
 ## Troubleshooting
 | Symptom | Fix |
 |---|---|
-| App stuck on "Connecting to the server" | Render is waking up (up to ~1 min), or `BACKEND_URL` in `app/config.js` is wrong or has a trailing slash |
-| ElevenLabs lists no tools for the MCP server | URL must end in `/mcp`; choose **Streamable HTTP**; check `<url>/health` works |
-| Agent talks but nothing changes | Agent page → Tools: is the MCP server attached and saved? Check `<url>/api/audit` |
-| Voice panel: "Voice not set up" | `ELEVENLABS_AGENT_ID` missing in Render env |
-| "Microphone is blocked" | Android Settings → Apps → Loan Voice Demo → Permissions → Microphone |
-| Voice panel stays on "Connecting…" | Try `<url>/voice?conn=webrtc` in Chrome; if that works, change the default in `backend/main.py`. Last resort: load `/voice-widget` (ElevenLabs stock widget) in `VoicePanel` |
-| Agent runs out of voice minutes | Free-tier limit reached; wait for reset or use another account |
-| "40,000" is rejected | The mock minimum is ₹10,000 (`MIN_AMOUNT` in `backend/loan.py`); the real screen shows ₹50,000. The tool description is generated from the same constants, so re-sync the ElevenLabs MCP tool list if you change them |
+| App stuck on "Connecting to the server" | Backend waking up (up to ~1 min) or wrong `BACKEND_URL` (no trailing slash) |
+| Voice panel: "Voice is unavailable" | `<backend>/api/voice-session` returned an error: check `PLATFORM_URL` / `PLATFORM_TENANT_KEY` and that the platform is up |
+| `409 Register your manifest first` | The platform restarted and forgot the manifest; the backend re-registers on the next try, or restart it |
+| "Voice not set up" in the panel | `ELEVENLABS_AGENT_ID` missing on the platform |
+| Agent talks but nothing happens | Are all 9 client tools added to the agent with the exact names? The page log shows each call and result |
+| "I can't see which screen the app is on" | The app has not published `context` yet; the dock sends it on load |
+| "Microphone is blocked" | Android Settings, Apps, the app, Permissions, Microphone |

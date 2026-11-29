@@ -1,15 +1,54 @@
-# Render "Blueprint": New + > Blueprint > pick your GitHub repo. Free plan, no card needed.
+# Render Blueprint: three separate services (platform + two tenant backends). Free plan, no card needed.
+# Set the secret env vars in the Render dashboard (sync: false = you paste them).
 services:
   - type: web
-    name: loan-voice-backend
+    name: voice-platform
     runtime: python
     plan: free
-    rootDir: backend
+    rootDir: platform
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn gateway.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.3
+      - key: TENANT_KEYS          # loan=<secret1>,pay=<secret2>
+        sync: false
+      - key: PLATFORM_SECRET
+        generateValue: true
+      - key: PUBLIC_URL           # https://<this service>.onrender.com
+        sync: false
+      - key: ELEVENLABS_AGENT_ID
+        sync: false
+
+  - type: web
+    name: loan-backend
+    runtime: python
+    plan: free
+    rootDir: tenants/loan_app/backend
     buildCommand: pip install -r requirements.txt
     startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /health
     envVars:
       - key: PYTHON_VERSION
         value: 3.12.3
-      - key: ELEVENLABS_AGENT_ID
-        sync: false        # you paste this in the Render dashboard (Step 3)
+      - key: PLATFORM_URL
+        sync: false
+      - key: PLATFORM_TENANT_KEY  # = the loan secret in TENANT_KEYS
+        sync: false
+
+  - type: web
+    name: pay-backend
+    runtime: python
+    plan: free
+    rootDir: tenants/pay_app/backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.3
+      - key: PLATFORM_URL
+        sync: false
+      - key: PLATFORM_TENANT_KEY  # = the pay secret in TENANT_KEYS
+        sync: false
