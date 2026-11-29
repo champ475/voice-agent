@@ -1,0 +1,70 @@
+{
+  "_note": "The 9 client tools registered ONCE on the shared agent. Identical for every tenant. All parameters are strings (spike S1). Domain words are forbidden here; a contract test enforces it.",
+  "tools": [
+    {
+      "name": "get_context",
+      "description": "Read what is on the user's screen right now and what can be done on it (settings, actions, information, places to go). Call this at the start, when unsure, or when the user asks what they can do or what the current values are.",
+      "parameters": {}
+    },
+    {
+      "name": "set_control",
+      "description": "Set an on-screen setting (slider, field, choice, switch) to an exact value. Use the control name from the screen description. The app validates the value, so call it even if unsure and relay any FAILED reason.",
+      "parameters": {
+        "control": "Name of the setting as described for the current screen",
+        "value": "The new value as plain text. Convert spoken numbers to digits (for example 'forty thousand' becomes 40000)."
+      }
+    },
+    {
+      "name": "adjust_control",
+      "description": "Change a numeric on-screen setting relative to its current value (increase or decrease by an amount).",
+      "parameters": {
+        "control": "Name of the numeric setting",
+        "delta": "Positive number to add, negative to subtract, as digits"
+      }
+    },
+    {
+      "name": "perform_action",
+      "description": "Press a button or run an operation available on the current screen. Some actions are sensitive: the result will then ask you to get the user's explicit yes before anything happens.",
+      "parameters": {
+        "action": "Name of the action as described for the current screen",
+        "args": "Optional arguments as one JSON object string, for example {\"name\": \"value\"}. Omit if the action needs none."
+      }
+    },
+    {
+      "name": "navigate",
+      "description": "Go to another screen or place that the current screen provides, including going back.",
+      "parameters": {
+        "destination": "Name of the place, for example 'back' or a screen name from the screen description"
+      }
+    },
+    {
+      "name": "query",
+      "description": "Look up information the app can show or read out. Use the information name from the screen description.",
+      "parameters": {
+        "item": "Name of the information requested",
+        "args": "Optional arguments as one JSON object string. Omit if none."
+      }
+    },
+    {
+      "name": "explain",
+      "description": "Explain a term in simple words using the app's own glossary.",
+      "parameters": {
+        "term": "The term to explain"
+      }
+    },
+    {
+      "name": "confirm",
+      "description": "Run the sensitive action that is waiting, ONLY after the user has clearly said yes in their reply to your confirmation question. Never call it in the same turn as the request and never on your own.",
+      "parameters": {
+        "token": "The confirmation token from the request result"
+      }
+    },
+    {
+      "name": "cancel",
+      "description": "Drop the waiting sensitive action when the user says no, wait, or changes their mind.",
+      "parameters": {
+        "token": "The confirmation token, if you have it"
+      }
+    }
+  ]
+}
