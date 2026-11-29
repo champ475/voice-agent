@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
-  ActivityIndicator, AppState, BackHandler, Linking, Modal, PermissionsAndroid, Platform,
-  Pressable, ScrollView, StatusBar, StyleSheet, Text, View,
+  ActivityIndicator, Alert, AppState, BackHandler, Linking, Modal, PermissionsAndroid, Platform,
+  Pressable, ScrollView, StatusBar, StyleSheet, Text, View, useWindowDimensions,
 } from "react-native";
 import Slider from "@react-native-community/slider";
 import { WebView } from "react-native-webview";
@@ -104,16 +104,16 @@ function OfferCard({ offer, selected, onSelect, onDetails }) {
           <Text style={s.logoMark}>❦</Text>
           <Text style={s.logoText}>Piramal{"\n"}Finance</Text>
         </View>
-        <View style={{ flex: 1, marginLeft: 16 }}>
-          <Text style={s.tenure}>{offer.tenure} months</Text>
-          <Text style={s.rate}>{offer.rate}% per month</Text>
+        <View style={{ flex: 1, marginLeft: 12, minWidth: 0 }}>
+          <Text style={s.tenure} numberOfLines={1} adjustsFontSizeToFit maxFontSizeMultiplier={1.1}>{offer.tenure} months</Text>
+          <Text style={s.rate} numberOfLines={1} adjustsFontSizeToFit maxFontSizeMultiplier={1.1}>{offer.rate}% per month</Text>
           <Pressable onPress={onDetails} hitSlop={8}>
-            <Text style={s.link}>View details</Text>
+            <Text style={s.link} numberOfLines={1} maxFontSizeMultiplier={1.1}>View details</Text>
           </Pressable>
         </View>
-        <View style={{ alignItems: "flex-end", marginRight: 14 }}>
-          <Text style={s.emi}>{inr(offer.emi)}</Text>
-          <Text style={s.rate}>per month</Text>
+        <View style={{ alignItems: "flex-end", marginRight: 10 }}>
+          <Text style={s.emi} numberOfLines={1} maxFontSizeMultiplier={1.1}>{inr(offer.emi)}</Text>
+          <Text style={s.rate} numberOfLines={1} maxFontSizeMultiplier={1.1}>per month</Text>
         </View>
         <Radio on={selected} />
       </View>
@@ -128,7 +128,7 @@ function Overlay({ title, onBack, children }) {
         <Pressable onPress={onBack} hitSlop={12}><Text style={s.back}>←</Text></Pressable>
         <Text style={s.overlayTitle}>{title}</Text>
       </View>
-      <ScrollView contentContainerStyle={{ padding: 20, paddingBottom: 90 }}>{children}</ScrollView>
+      <ScrollView contentContainerStyle={{ padding: 20, paddingBottom: 24 }}>{children}</ScrollView>
     </View>
   );
 }
@@ -186,10 +186,13 @@ function ResultView({ state, call }) {
       <Text style={[s.resultIcon, { color: ok ? C.green : C.muted }]}>{ok ? "✓" : "×"}</Text>
       <Text style={s.resultTitle}>{ok ? "Offer approved" : "Application closed"}</Text>
       <Text style={s.resultSub}>
-        {ok ? `${o.tenure} months · ${inr(state.amount)} · EMI ${inr(o.emi)}\nDemo only. Nothing was submitted.` : "You left the loan application."}
+        {ok ? `${o.tenure} months · ${inr(state.amount)} · EMI ${inr(o.emi)}\nDemo only. Nothing was submitted.` : "You left the loan application. Your amount and offer are saved."}
       </Text>
-      <Pressable style={[s.continue, { marginTop: 28, alignSelf: "stretch" }]} onPress={() => call("/api/reset")}>
-        <Text style={s.continueText}>Start over</Text>
+      <Pressable style={[s.continue, { marginTop: 28, alignSelf: "stretch" }]} onPress={() => call("/api/reopen")}>
+        <Text style={s.continueText}>{ok ? "Back to offers" : "Resume application"}</Text>
+      </Pressable>
+      <Pressable style={[s.secondaryBtn, { alignSelf: "stretch" }]} onPress={() => call("/api/reset")}>
+        <Text style={s.secondaryText}>Start over</Text>
       </Pressable>
     </View>
   );
@@ -220,8 +223,11 @@ function ConfirmDialog({ pending, call }) {
 function VoicePanel({ onClose, activity, micStatus }) {
   const [reload, setReload] = useState(0);
   const [failed, setFailed] = useState(false);
+  const { height } = useWindowDimensions();
+  // about a third of the screen, so the offers stay visible while talking
+  const panelHeight = Math.min(300, Math.max(230, Math.round(height * 0.33)));
   return (
-    <View style={s.voice}>
+    <View style={[s.voice, { height: panelHeight }]}>
       <View style={s.voiceHead}>
         <Text style={s.voiceTitle}>Voice assistant</Text>
         <View style={{ flexDirection: "row", gap: 18 }}>
@@ -275,16 +281,29 @@ function Main() {
     const sub = BackHandler.addEventListener("hardwareBackPress", () => {
       if (state && (state.screen === "details" || state.screen === "all_offers")) { call("/api/back"); return true; }
       if (voiceOpen) { setVoiceOpen(false); return true; }
+      if (state && state.screen === "approved") { call("/api/reopen"); return true; }
       return false;
     });
     return () => sub.remove();
   }, [state?.screen, voiceOpen, call]);
 
-  const openVoice = async () => {
+  const openVoice = async function openVoice() {
     if (Platform.OS === "android") {
       const r = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.RECORD_AUDIO);
       setMicStatus(r);
-      if (r !== PermissionsAndroid.RESULTS.GRANTED) return;
+      if (r !== PermissionsAndroid.RESULTS.GRANTED) {
+        const blocked = r === PermissionsAndroid.RESULTS.NEVER_ASK_AGAIN;
+        Alert.alert(
+          "Microphone access needed",
+          blocked
+            ? "Microphone access is turned off for this app. Turn it on in Settings to talk to the assistant. You can still use the app by touch."
+            : "The voice assistant needs the microphone to hear you. You can still use the app by touch.",
+          blocked
+            ? [{ text: "Not now", style: "cancel" }, { text: "Open settings", onPress: () => Linking.openSettings() }]
+            : [{ text: "Not now", style: "cancel" }, { text: "Try again", onPress: () => openVoice() }],
+        );
+        return;
+      }
     }
     setVoiceOpen(true);
   };
@@ -342,7 +361,7 @@ function Main() {
 
           {/* offers */}
           <View style={{ flex: 1 }}>
-            <ScrollView contentContainerStyle={{ padding: 20, paddingBottom: 100 }}>
+            <ScrollView contentContainerStyle={{ padding: 20, paddingBottom: 24 }}>
               <View style={s.sectionRow}>
                 <Text style={s.section}>BEST OFFERS FOR YOU</Text>
                 <Pressable onPress={() => call("/api/all-offers")} hitSlop={8}><Text style={s.viewAll}>View all offers</Text></Pressable>
@@ -360,12 +379,6 @@ function Main() {
             {state.screen === "details" && <DetailsView state={state} call={call} />}
             {state.screen === "all_offers" && <AllOffersView state={state} call={call} />}
 
-            {!voiceOpen && (
-              <Pressable style={s.fab} onPress={openVoice} accessibilityLabel="Talk to assistant">
-                <Text style={{ fontSize: 22 }}>🎤</Text>
-                <Text style={s.fabText}>Ask</Text>
-              </Pressable>
-            )}
             {notice && <View style={s.notice}><Text style={s.noticeText}>{notice}</Text></View>}
           </View>
         </>
@@ -375,9 +388,17 @@ function Main() {
 
       {!closed && (
         <View style={[s.bottom, { paddingBottom: Math.max(insets.bottom, 12) }]}>
-          <Pressable style={s.continue} onPress={() => call("/api/request/continue")}>
-            <Text style={s.continueText}>Continue</Text>
-          </Pressable>
+          <View style={{ flexDirection: "row", gap: 12 }}>
+            {!voiceOpen && (
+              <Pressable style={s.askBtn} onPress={openVoice} accessibilityLabel="Talk to assistant">
+                <Text style={{ fontSize: 20 }}>🎤</Text>
+                <Text style={s.askText} maxFontSizeMultiplier={1.1}>Ask</Text>
+              </Pressable>
+            )}
+            <Pressable style={[s.continue, { flex: 1 }]} onPress={() => call("/api/request/continue")}>
+              <Text style={s.continueText}>Continue</Text>
+            </Pressable>
+          </View>
         </View>
       )}
 
@@ -418,14 +439,14 @@ const s = StyleSheet.create({
   card: { backgroundColor: C.card, borderRadius: 20, marginBottom: 14, overflow: "hidden" },
   tag: { position: "absolute", top: 0, left: 0, backgroundColor: C.blue, paddingHorizontal: 16, paddingVertical: 5, borderBottomRightRadius: 16 },
   tagText: { color: "#0a1250", fontSize: 12, fontWeight: "600" },
-  cardRow: { flexDirection: "row", alignItems: "center", padding: 16 },
-  logo: { width: 66, height: 66, borderRadius: 16, backgroundColor: "#fff", alignItems: "center", justifyContent: "center" },
+  cardRow: { flexDirection: "row", alignItems: "center", padding: 14 },
+  logo: { width: 56, height: 56, borderRadius: 14, backgroundColor: "#fff", alignItems: "center", justifyContent: "center" },
   logoMark: { color: "#d4472b", fontSize: 18, lineHeight: 20 },
   logoText: { color: "#222", fontSize: 9, fontWeight: "700", textAlign: "center", lineHeight: 10 },
-  tenure: { color: C.text, fontSize: 21, fontWeight: "700" },
-  rate: { color: C.muted, fontSize: 14, marginTop: 2 },
-  link: { color: "#d6d6da", fontSize: 14, fontWeight: "600", textDecorationLine: "underline", marginTop: 6 },
-  emi: { color: C.text, fontSize: 21, fontWeight: "600" },
+  tenure: { color: C.text, fontSize: 20, fontWeight: "700" },
+  rate: { color: C.muted, fontSize: 13, marginTop: 2 },
+  link: { color: "#d6d6da", fontSize: 13, fontWeight: "600", textDecorationLine: "underline", marginTop: 6 },
+  emi: { color: C.text, fontSize: 19, fontWeight: "600" },
   radio: { width: 30, height: 30, borderRadius: 15, borderWidth: 2.5, borderColor: C.text, alignItems: "center", justifyContent: "center" },
   radioDot: { width: 16, height: 16, borderRadius: 8, backgroundColor: C.green },
   terms: { color: C.muted, fontSize: 12, textAlign: "center", lineHeight: 17, marginTop: 8, paddingHorizontal: 8 },
@@ -438,19 +459,19 @@ const s = StyleSheet.create({
   overlayHead: { flexDirection: "row", alignItems: "center", gap: 14, paddingHorizontal: 20, paddingTop: 14 },
   overlayTitle: { color: C.text, fontSize: 20, fontWeight: "600" },
   detailsCard: { backgroundColor: C.card, borderRadius: 20, paddingHorizontal: 18 },
-  detailRow: { flexDirection: "row", justifyContent: "space-between", paddingVertical: 15, borderBottomWidth: 1, borderBottomColor: "#262626" },
+  detailRow: { flexDirection: "row", justifyContent: "space-between", paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: "#262626" },
   detailKey: { color: C.muted, fontSize: 15 },
   detailVal: { color: C.text, fontSize: 15, fontWeight: "600" },
   fine: { color: C.muted, fontSize: 12, marginTop: 12, textAlign: "center" },
   secondaryBtn: { marginTop: 18, borderRadius: 14, height: 50, borderWidth: 1.5, borderColor: C.lilac, alignItems: "center", justifyContent: "center" },
   secondaryText: { color: C.lilac, fontSize: 16, fontWeight: "600" },
 
-  fab: { position: "absolute", right: 18, bottom: 16, backgroundColor: C.purple, borderRadius: 30, paddingHorizontal: 18, height: 54, flexDirection: "row", alignItems: "center", gap: 8, elevation: 6 },
-  fabText: { color: "#fff", fontSize: 16, fontWeight: "600" },
+  askBtn: { backgroundColor: "#35124f", borderRadius: 14, height: 56, paddingHorizontal: 18, flexDirection: "row", alignItems: "center", gap: 8 },
+  askText: { color: C.lilac, fontSize: 17, fontWeight: "600" },
   notice: { position: "absolute", left: 16, right: 16, top: 8, backgroundColor: "#4a1d1d", borderRadius: 12, padding: 12 },
   noticeText: { color: "#ffd9d9", fontSize: 13, lineHeight: 18 },
 
-  voice: { height: 300, backgroundColor: "#1c1c1e", borderTopWidth: 1, borderTopColor: "#3a3a3a" },
+  voice: { backgroundColor: "#1c1c1e", borderTopWidth: 1, borderTopColor: "#3a3a3a" },
   voiceHead: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", paddingHorizontal: 16, paddingTop: 10 },
   voiceTitle: { color: C.text, fontSize: 15, fontWeight: "600" },
   voiceClose: { color: C.lilac, fontSize: 14, fontWeight: "600" },

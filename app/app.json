@@ -9,12 +9,21 @@
     "backgroundColor": "#000000",
     "android": {
       "package": "com.demo.loanvoice",
-      "permissions": ["RECORD_AUDIO", "MODIFY_AUDIO_SETTINGS", "INTERNET"],
+      "permissions": [
+        "RECORD_AUDIO",
+        "MODIFY_AUDIO_SETTINGS",
+        "INTERNET"
+      ],
       "adaptiveIcon": {
         "backgroundColor": "#8a1ff0",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
+      }
+    },
+    "extra": {
+      "eas": {
+        "projectId": "8d14cc4b-02f3-4062-be7b-0217debd5e1c"
       }
     }
   }

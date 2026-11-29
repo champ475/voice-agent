@@ -33,7 +33,9 @@ You are the voice assistant inside a personal-loan app. The user is looking at a
 - If the user wants to continue, proceed, accept, or apply: call request_continue. If they want to exit, quit or cancel the application: call request_exit.
 - These do nothing yet. Read the confirmation question from the tool result aloud, then STOP and wait.
 - Only after the user clearly says yes in their next message, call confirm_pending_action. If they say no or hesitate, call cancel_pending_action.
-- Never call confirm_pending_action in the same turn as a request, and never on your own.
+- Never call confirm_pending_action in the same turn as a request, and never on your own. The server also rejects a confirmation that arrives within 3 seconds of the request.
+- If the application was approved or closed and the user wants to go back, call back_to_offers.
+- Amounts from 10,000 to 3,50,000 rupees are valid. Always call set_loan_amount and let the server validate; do not refuse an amount yourself.
 
 # Style
 - Spoken English, one or two short sentences. No lists, no markdown, no emojis.
@@ -51,7 +53,7 @@ You are the voice assistant inside a personal-loan app. The user is looking at a
    - Server type: **Streamable HTTP** (not SSE)
    - URL: `https://<your-render-service>.onrender.com/mcp`
    - Tool approval: **No approval** (the server itself enforces two-step confirmation for approve/exit, so the agent isn't interrupted for every call)
-3. **Add Integration**. It tests the connection and should list **14 tools**. If it lists none, the URL or transport is wrong.
+3. **Add Integration**. It tests the connection and should list **15 tools**. If it lists none, the URL or transport is wrong.
 4. Open your agent → **Tools** → add the `Loan app` MCP server to it → **Save**.
 
 ## 4. Copy the agent ID

@@ -22,7 +22,7 @@ async def main():
     async with websockets.connect(WS) as phone, Client(BASE + "/mcp") as agent:
         first = json.loads(await phone.recv())["state"]
         tools = {t.name for t in await agent.list_tools()}
-        check("tools listed", {"set_loan_amount", "open_offer_details", "request_continue"} <= tools, f"{len(tools)} tools")
+        check("tools listed", {"set_loan_amount", "open_offer_details", "request_continue", "back_to_offers"} <= tools, f"{len(tools)} tools")
 
         async def call(name, **args):
             r = await agent.call_tool(name, args)
@@ -30,7 +30,7 @@ async def main():
             state = json.loads(await asyncio.wait_for(phone.recv(), 3))["state"] if name not in READ_ONLY else None
             return text, state
 
-        READ_ONLY = {"get_loan_state", "compare_offers", "explain_term"}
+        READ_ONLY = {"get_loan_state", "compare_offers"}
         await call("reset_demo")
 
         t, s = await call("set_loan_amount", amount_inr=5000)
@@ -80,15 +80,28 @@ async def main():
 
         await call("request_continue")
         t, s = await call("confirm_pending_action")
+        check("voice confirm in the same turn is blocked", s["screen"] == "home" and s["pending"] is not None and t.startswith("FAILED"), t[:70])
+        await asyncio.sleep(3.2)
+        t, s = await call("confirm_pending_action")
         check("confirm after request approves", s["screen"] == "approved", t)
 
         t, s = await call("set_loan_amount", amount_inr=100000)
         check("actions blocked after approval", t.startswith("FAILED"))
 
+        t, s = await call("back_to_offers")
+        check("back_to_offers leaves the result screen", s["screen"] == "home", t[:70])
+
         await call("reset_demo")
         await call("request_exit")
+        await asyncio.sleep(3.2)
         t, s = await call("confirm_pending_action")
         check("exit needs and honours confirmation", s["screen"] == "exited")
+        await call("reset_demo")
+
+        t, s = await call("explain_term", term="")
+        check("explain_term empty term rejected", t.startswith("FAILED"))
+        t, s = await call("set_loan_amount", amount_inr=12500)
+        check("12,500 rounds up to 15,000", s["amount"] == 15000 if s else True)
         await call("reset_demo")
 
         r = await agent.call_tool("get_loan_state", {})

@@ -13,6 +13,7 @@ from fastmcp import FastMCP
 from pydantic import Field
 
 from hub import act, session
+from loan import MAX_AMOUNT, MIN_AMOUNT, STEP, spoken
 
 STRICT_TAP_CONFIRM = os.getenv("STRICT_TAP_CONFIRM", "0") == "1"
 
@@ -50,12 +51,18 @@ async def explain_term(term: Annotated[str, Field(description="One of: EMI, inte
 
 
 # ---------------- change the amount ----------------
-@mcp.tool()
+SET_AMOUNT_DESC = (
+    f"Set the loan amount (the slider) to an exact value in INR. Allowed range is {MIN_AMOUNT:,} to {MAX_AMOUNT:,} rupees "
+    f"({spoken(MIN_AMOUNT)} to {spoken(MAX_AMOUNT)}), in steps of {STEP:,}; other values are rounded to the nearest step. "
+    "Use for 'change the loan amount to 40,000' or 'set it to 3 lakh'. 40,000 is valid. The EMIs update automatically. "
+    "The server validates the range, so call this even if you are unsure; do not refuse on your own."
+)
+
+
+@mcp.tool(description=SET_AMOUNT_DESC)
 async def set_loan_amount(
     amount_inr: Annotated[int, Field(description="Loan amount in rupees as a plain integer. Convert spoken forms: '3 lakh' = 300000, 'two and a half lakh' = 250000, '40 thousand' = 40000.")],
 ) -> str:
-    """Set the loan amount (the slider) to an exact value in INR. Allowed range 50,000 to 3,50,000.
-    Use for 'change the loan amount to 40,000' or 'set it to 3 lakh'. The EMIs update automatically."""
     return _say(*await act(session.set_amount, amount_inr, source="voice"))
 
 
@@ -114,7 +121,8 @@ async def request_exit() -> str:
 @mcp.tool()
 async def confirm_pending_action() -> str:
     """Execute the pending approve/exit ONLY after the user has clearly said yes to the confirmation question in this conversation.
-    Never call this on your own initiative, and never in the same turn as request_continue or request_exit."""
+    Never call this on your own initiative, and never in the same turn as request_continue or request_exit.
+    The server rejects a confirmation that arrives within a few seconds of the request."""
     if STRICT_TAP_CONFIRM:
         return "Voice confirmation is disabled for safety. Ask the user to tap Confirm on the screen."
     return _say(*await act(session.confirm_pending, source="voice"))
@@ -124,6 +132,13 @@ async def confirm_pending_action() -> str:
 async def cancel_pending_action() -> str:
     """Cancel the pending approve/exit when the user says no, wait, or changes their mind."""
     return _say(*await act(session.cancel_pending, source="voice"))
+
+
+@mcp.tool()
+async def back_to_offers() -> str:
+    """Leave the 'Offer approved' or 'Application closed' result screen and return to the offers (amount and selected offer are kept).
+    Use for 'go back to my offers', 'resume my application', 'I changed my mind'."""
+    return _say(*await act(session.back_to_offers, source="voice"))
 
 
 @mcp.tool()

@@ -114,6 +114,11 @@ async def cancel():
     return await rest(session.cancel_pending)
 
 
+@app.post("/api/reopen")
+async def reopen():
+    return await rest(session.back_to_offers)
+
+
 @app.post("/api/reset")
 async def reset():
     return await rest(session.reset)

@@ -17,6 +17,9 @@ OFFER_TERMS = {36: 2.10, 30: 2.08, 24: 2.08, 18: 2.05, 12: 2.00}
 HOME_OFFERS = [30, 24]  # the two cards on the main screen, as in the design
 PROCESSING_FEE_PCT = 2.0
 PENDING_TTL_SECONDS = 60
+# A voice "confirm" must come at least this long after the request, so the agent cannot request and
+# confirm in one turn: it has to ask the user and wait for an answer. Taps on the screen are exempt.
+VOICE_CONFIRM_MIN_DELAY = 3.0
 
 TERMS = {
     "emi": "EMI is the fixed amount you pay every month. It covers part of the loan and part of the interest.",
@@ -137,9 +140,9 @@ class LoanSession:
 
     def _guard(self):
         if self.screen == "approved":
-            return "The offer has already been approved. Use reset_demo to start again."
+            return "The offer has already been approved. Use back_to_offers to return to the offers, or reset_demo to start again."
         if self.screen == "exited":
-            return "The application was closed. Use reset_demo to start again."
+            return "The application was closed. Use back_to_offers to resume it, or reset_demo to start again."
         return None
 
     def _offer_line(self, tenure: int) -> str:
@@ -171,7 +174,7 @@ class LoanSession:
                 f"{spoken(amount)} is outside the allowed range. The loan amount can be between "
                 f"{spoken(MIN_AMOUNT)} and {spoken(MAX_AMOUNT)}. Nothing was changed. Ask the user for an amount in that range."
             )
-        snapped = min(MAX_AMOUNT, max(MIN_AMOUNT, round(amount / STEP) * STEP))
+        snapped = min(MAX_AMOUNT, max(MIN_AMOUNT, int(amount / STEP + 0.5) * STEP))  # half rounds up (not banker's rounding)
         self.amount, self.pending = snapped, None
         self._log(source, "set_loan_amount", f"amount = {inr(snapped)}")
         note = "" if snapped == amount else f" (rounded from {spoken(amount)} because the slider moves in steps of {spoken(STEP)})"
@@ -181,6 +184,8 @@ class LoanSession:
     def adjust_amount(self, change: int, source: str = "voice"):
         if (g := self._guard()):
             return False, g
+        if int(change) == 0:
+            return False, f"No change requested. The current amount is {spoken(self.amount)}."
         target = self.amount + int(change)
         if target < MIN_AMOUNT or target > MAX_AMOUNT:
             self._log(source, "adjust_loan_amount", f"rejected {change:+,} (would be {inr(target)})")
@@ -196,6 +201,8 @@ class LoanSession:
     def select_offer(self, tenure: int, source: str = "voice"):
         if (g := self._guard()):
             return False, g
+        if tenure is None:
+            return False, f"Which offer? Available tenures are {', '.join(map(str, OFFER_TERMS))} months."
         tenure = int(tenure)
         if tenure not in OFFER_TERMS:
             return False, f"There is no {tenure} month offer. Available tenures are {', '.join(map(str, OFFER_TERMS))} months."
@@ -206,7 +213,7 @@ class LoanSession:
     def open_details(self, tenure: int | None = None, source: str = "voice"):
         if (g := self._guard()):
             return False, g
-        tenure = int(tenure) if tenure else self.selected
+        tenure = self.selected if tenure is None else int(tenure)
         if tenure not in OFFER_TERMS:
             return False, f"There is no {tenure} month offer. Available tenures are {', '.join(map(str, OFFER_TERMS))} months."
         if self.screen != "details":
@@ -241,6 +248,17 @@ class LoanSession:
             return True, "Closed the list of offers."
         return False, "Already on the main screen. Leaving the application is possible but needs the user's confirmation."
 
+    def back_to_offers(self, source: str = "voice"):
+        """Leave the approved/exited result screen and return to the offers (amount and offer are kept)."""
+        if self.screen not in ("approved", "exited"):
+            return False, "Already on the offers screen."
+        was = self.screen
+        self.screen, self.details_tenure, self.pending = "home", None, None
+        self._log(source, "back_to_offers", f"returned to offers after {was}")
+        return True, (
+            f"Back on the offers screen. Loan amount is {spoken(self.amount)} with the {self.selected} month offer selected."
+        )
+
     def compare(self, source: str = "voice"):
         a, b = (build_offer(self.amount, t) for t in self.visible_offers())
         longer, shorter = (a, b) if a["tenure"] > b["tenure"] else (b, a)
@@ -253,7 +271,8 @@ class LoanSession:
         )
 
     def explain(self, term: str, source: str = "voice"):
-        key = next((k for k in TERMS if k in term.lower() or term.lower() in k), None)
+        t = term.strip().lower()
+        key = next((k for k in TERMS if len(t) >= 3 and (k in t or t in k)), None)
         self._log(source, "explain_term", term)
         if not key:
             return False, f"I can explain: {', '.join(TERMS)}."
@@ -268,7 +287,8 @@ class LoanSession:
             summary = f"Approve and continue with the {self.selected} month offer of {spoken(self.amount)} (EMI {o['emi']:,} rupees)"
         else:
             summary = "Exit the loan application"
-        self.pending = {"action": action, "summary": summary, "expires": time.time() + PENDING_TTL_SECONDS}
+        now = time.time()
+        self.pending = {"action": action, "summary": summary, "created": now, "expires": now + PENDING_TTL_SECONDS}
         self._log(source, f"request_{action}", "waiting for user confirmation")
         return True, (
             f"CONFIRMATION REQUIRED. Nothing has happened yet. Ask the user clearly: '{summary}. Shall I go ahead?' "
@@ -279,6 +299,13 @@ class LoanSession:
         self.expire_pending()
         if not self.pending:
             return False, "There is nothing waiting for confirmation (it may have expired). Nothing was done."
+        wait = VOICE_CONFIRM_MIN_DELAY - (time.time() - self.pending["created"])
+        if source == "voice" and wait > 0:
+            self._log(source, "confirm_too_soon", "blocked: no time for the user to answer")
+            return False, (
+                "Too soon. The user has not had time to answer. Nothing was done and the confirmation is still pending. "
+                "Read the confirmation question to the user, wait for their reply, and only then call confirm_pending_action."
+            )
         action = self.pending["action"]
         self.pending = None
         if action == "continue":
