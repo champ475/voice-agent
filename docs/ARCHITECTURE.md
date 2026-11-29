@@ -1,133 +1,162 @@
-# Voice-Controlled Loan Assistant: Software Design Document
+# Voice Agent as a Service: Architecture v2
 
 | | |
 |---|---|
-| **Status** | Prototype (working demo) |
-| **Scope** | Add a voice agent to an existing fintech loan-offer screen without embedding a vendor SDK |
-| **Stack** | Expo / React Native (Android), FastAPI, FastMCP, ElevenLabs Agents, Railway |
+| **Status** | Design approved 2026-11-30; implementation in progress (see `IMPLEMENTATION_PLAN.md`) |
+| **Supersedes** | `ARCHITECTURE_v1_prototype.md` (single loan app, domain logic inside the platform) |
+| **Scope** | A voice assistant that fintech apps embed without sharing data and without custom tools per customer |
+| **Proof apps** | Loan offers app and a PayTM-style UPI app, two APKs, two backends, **the same 9 tools and the same agent** |
 
 ## 1. Problem and goals
 
-A loan applicant should be able to say *"change the loan amount to 40,000"*, *"show me details about this offer"* or *"go back"* and see the app do it.
+The company sells voice control as a service to fintech apps. Two hard rules:
 
-**Hard constraint.** A fintech cannot ship a third-party voice SDK inside its app: the SDK would sit in the app's process next to customer data, and an outage or crash in it could take the whole app down. The voice feature must therefore be **loosely coupled**: if it fails, only voice fails.
+1. **No direct access to tenant data.** A fintech will not let a third party read its database or call its APIs with customer credentials.
+2. **No per-tenant tools or platform changes.** Onboarding a business must be configuration, not engineering.
 
-**Goals**
-1. Working end-to-end demo for the minimum tasks (change amount, view offer details, navigate).
-2. Every action the app supports by touch is also available by voice, through one shared code path.
-3. Guardrails enforced in code, not only in the prompt.
-4. Latency and security thinking documented as a path to production.
+v1 proved the voice loop but broke both rules: `loan.py` (state and rules) lived in our backend, and `mcp_server.py` hard-coded 15 loan tools. v2 fixes that.
 
-**Non-goals (prototype):** real lending data, real authentication, multi-user scale, regulated call recording.
+**Core idea:** the platform holds no tenant data and no tenant logic. It holds a *declaration* of what each app can do (the manifest) and one generic engine that validates, confirms and audits calls. The app executes everything itself.
 
 ## 2. Architecture
 
 ```
-                         ┌──────────────────────── ElevenLabs cloud ─────────────────────────┐
-  Microphone / speaker   │  STT  ──►  LLM (system prompt + tool schemas)  ──►  TTS            │
-        │  audio         └─────────────────────────────────┬──────────────────────────────────┘
-        ▼  (WebRTC / WS)                                   │ MCP over HTTPS (tool calls)
-┌───────────────────────────────┐                          ▼
-│ Phone: Expo app               │            ┌──────────────────────────────────────────────┐
-│                               │            │ Backend (FastAPI, one process)               │
-│  Loan UI (native, pure view)  │  REST      │                                              │
-│  ─ slider, +/-, offer cards ──┼──────────► │  /api/*   REST  ─┐                           │
-│  ─ details / all-offers       │            │                  ├─►  hub.act() ─► LoanSession│
-│  ─ confirm dialog, result     │  WebSocket │  /mcp     MCP  ──┘     (validate, mutate,    │
-│                               │ ◄───────── │                         audit)               │
-│  Voice panel = WebView ───────┼─ loads ──► │  /ws      state push ◄── broadcast()         │
-│  (isolated, no SDK in app)    │  /voice    │  /voice   page that talks to ElevenLabs      │
-└───────────────────────────────┘            └──────────────────────────────────────────────┘
+ Tenant mobile app (own login, own data)        PLATFORM gateway (generic, no tenant words)      ElevenLabs (one shared agent)
+ ┌────────────────────────────────┐            ┌─────────────────────────────────────┐          ┌─────────────────────┐
+ │ Native UI + tenant backend     │            │ POST /v1/sessions   (tenant API key) │          │ STT / LLM / TTS      │
+ │ Bridge handlers: thin wrappers │            │ GET  /v1/bootstrap  (session token)  │          │ 9 generic client     │
+ │   over the app's own functions │            │ POST /v1/invoke     (policy, audit)  │          │ tools + base prompt  │
+ │ ┌──────────────────────────┐   │ postMessage│ POST /v1/complete   (audit, async)   │          │ + dynamic variables  │
+ │ │ WebView: platform /voice │◄──┼────────────┤ manifest registry, confirm engine    │          └──────────▲──────────┘
+ │ │ ElevenLabs client + shim │───┼─HTTPS──────►                                       │                     │ WebRTC audio and
+ │ └──────────────────────────┘   │            └─────────────────────────────────────┘                     │ client-tool calls
+ └────────────────▲───────────────┘                                                                        │
+                  └───────────────────── voice page ◄───────────────────────────────────────────────────────┘
 ```
+
+One tool call, end to end:
+1. The agent calls a client tool; ElevenLabs delivers it to the voice page over the data channel.
+2. The page sends `POST /v1/invoke {tool, args, context}`. The gateway validates against the tenant manifest and the current screen, applies the risk policy, and writes an audit entry.
+3. The gateway answers `execute {kind, id, args}` (or a confirmation request, or a rejection with a hint).
+4. The page passes the call to the host app through `postMessage`. The app's handler runs the tenant's **own** function with the user's **own** session.
+5. The handler returns `{status, spoken, context_patch}`. The page returns `spoken` to the agent and reports to `/v1/complete` without waiting.
+
+One awaited gateway round trip per tool call.
 
 ### 2.1 Components
 
-| Component | Responsibility | File |
+| Component | Responsibility | Location |
 |---|---|---|
-| **Loan UI** | Renders server state. Holds no business rules; every touch calls the REST API. | `app/App.js` |
-| **Voice panel** | A WebView loading `/voice`, which runs the ElevenLabs client. The app has no voice dependency; closing or crashing the panel does not affect the loan screen. | `app/App.js`, `backend/static/voice.html` |
-| **LoanSession** | Single source of truth: amount, selected offer, screen, pending confirmation, audit log. Pure Python, no I/O. All validation lives here. | `backend/loan.py` |
-| **hub.act()** | One function that runs an action, then broadcasts the new state. Used by both REST and MCP. | `backend/hub.py` |
-| **MCP server** | Exposes 15 tools. Descriptions are what the LLM reads to choose a tool. | `backend/mcp_server.py` |
-| **REST + WebSocket** | Touch actions in; live state out to every connected phone. | `backend/main.py` |
-| **Voice agent** | ElevenLabs-hosted STT, LLM and TTS. Calls MCP tools; speaks the tool result. | `elevenlabs/agent_setup.md` |
+| **Gateway** | Sessions, manifest registry, validation, risk and confirmation engine, audit. Stateless apart from two tiny keys behind `SessionStore`. | `platform/gateway/` |
+| **Voice page** | Generic WebView page: starts the ElevenLabs session, hosts the tool shim, relays to the host app. Contains no tenant text. | `platform/voice/` |
+| **Bridge SDK** | ~100 lines on the host side: `register(handler)`, `publishContext(ctx)`, `onPending(cb)`, formatting helpers. Open and auditable, unlike a vendor SDK. | `platform/sdk/` |
+| **Agent assets** | One base prompt, the 9 tool definitions, a setup script. | `platform/agent/` |
+| **Tenant app and backend** | All business data, UI state and rules. Registers handlers. | `tenants/<name>/` |
+| **Manifest** | The only tenant-specific artifact the platform reads. | `tenants/<name>/manifest.json` |
 
-### 2.2 Planes
+### 2.2 Isolation (unchanged from v1, still required)
+The voice client runs in an isolated WebView, not in the host app's process. A vendor outage or crash costs voice only. The host app has no vendor dependency.
 
-- **Voice plane.** Audio flows phone ⇄ ElevenLabs directly. The backend never touches audio.
-- **Control plane.** ElevenLabs → MCP → `LoanSession`. This is the only way voice changes anything.
-- **UI-sync plane.** `LoanSession` → WebSocket → phone. The UI updates because the *state* changed, not because the app was told what the agent did. Touch and voice therefore cannot drift apart.
+## 3. State and the data boundary
 
-### 2.3 Sequence: "Change the loan amount to 40,000"
+| State | Owner | How the agent learns or changes it |
+|---|---|---|
+| UI state: screen, field values | Tenant app | The app calls `publishContext(ctx)` on every change. The page keeps the latest, sends it with each `/v1/invoke` and pushes a contextual update to the agent. |
+| Business data: balance, offers, contacts | Tenant backend | `query(item, args)` runs a handler that fetches through the app's own authenticated API and returns a **spoken string only**. |
+| Conversation state: pending confirmation, audit | Platform | Signed confirmation tokens, a replay set and "latest pending" in `SessionStore`. |
 
-1. Phone mic → ElevenLabs (STT) → text.
-2. LLM picks `set_loan_amount(amount_inr=40000)` from the tool list.
-3. ElevenLabs POSTs the call to `/mcp` (stateless streamable HTTP).
-4. `act()` runs `LoanSession.set_amount`: range check, snap to step, update, write audit entry.
-5. `broadcast()` pushes the full state over `/ws`; the slider and EMIs re-render.
-6. The tool returns a sentence written to be spoken ("Loan amount set to 40 thousand rupees. Offers are now …"); the LLM reads it out through TTS.
+- Context fields are tagged `spoken_ok` or `never_send` in the manifest and stripped on ingest. The app should not send `never_send` fields either.
+- Spoken text is composed by the tenant handler (it owns the data). The platform never formats, parses or stores business values.
+- Tool results are length-capped data, never instructions.
+- PIN, OTP and passwords never pass through voice.
 
-### 2.4 High-risk actions (approve / exit)
+## 4. Tools: generic by construction
 
-`request_continue` and `request_exit` change nothing; they create a **pending** confirmation (60 s expiry) and return the question to ask. Only `confirm_pending_action` executes. The server enforces:
-- confirm with nothing pending does nothing;
-- a **voice** confirm within 3 s of the request is rejected, so the agent cannot request and confirm in one turn and must ask the user and wait. Screen taps are exempt;
-- any other state-changing action clears the pending request;
-- `STRICT_TAP_CONFIRM=1` makes approval tap-only.
+Registered once on the shared agent. **No domain words in definitions.**
 
-## 3. Key design decisions and alternatives
+| Tool | Args | Purpose |
+|---|---|---|
+| `get_context` | none | What is on screen and what can be done here |
+| `set_control` | `control`, `value` | Set a slider, field, toggle or choice |
+| `adjust_control` | `control`, `delta` | Relative change |
+| `perform_action` | `action`, `args` | Press a button or run an operation (risk comes from the manifest) |
+| `navigate` | `destination` | Go to a screen or back |
+| `query` | `item`, `args` | Read information (balance, details, history) |
+| `explain` | `term` | Glossary lookup |
+| `confirm` | `token` | Execute the pending high-risk action |
+| `cancel` | `token` | Drop it |
 
-| Decision | Chosen | Alternatives considered | Why |
+All identifiers are strings. The gateway checks them against the manifest **and the current screen**. A control that is not on this screen is rejected with a hint: `FAILED: not on this screen. Available here: …`. This keeps behaviour correct even if the vendor caches tool schemas. Tenant vocabulary reaches the LLM only through dynamic variables (`{{tenant_prompt}}`, `{{capabilities}}`, `{{first_message}}`), never through tool schemas.
+
+### 4.1 Manifest v1
+
+```json
+{
+  "tenant": "example", "locale": "en-IN",
+  "screens": { "home": {"controls": ["amount"], "actions": ["continue"], "queries": ["offer_details"], "destinations": ["all_offers"]} },
+  "controls": { "amount": {"type": "number", "label": "Loan amount", "synonyms": ["loan"], "min": 10000, "max": 350000, "step": 5000} },
+  "actions":  { "continue": {"risk": "high", "confirm_template": "Approve the {ctx.offer_spoken}", "step_up": "none"} },
+  "queries":  { "offer_details": {"args": {"tenure": "number?"}} },
+  "destinations": { "all_offers": {"screen": "all_offers"} },
+  "glossary": { "emi": "…" },
+  "context_schema": { "amount": "spoken_ok", "account_no": "never_send" },
+  "prompt_fragment": "You assist inside …",
+  "first_message": "Hi! …"
+}
+```
+
+### 4.2 Handler result envelope
+`{ status: done | failed | needs_user_input | cancelled, spoken: string, context_patch?: {…}, error?: { code, hint } }`
+
+### 4.3 What differs per business (all data, no code)
+Vocabulary and units, screens and controls, risk and step-up rules, disclosures, glossary, language, first message, which fields may be spoken.
+
+## 5. High-risk actions
+
+`perform_action` on a `risk: high` action does **not** run it. The gateway returns a signed confirmation token (HMAC over session, tool, args-hash, created, expiry, jti) and a question built from `confirm_template`. The agent asks the user. `confirm(token)` is accepted only when:
+- the signature and session match and the args-hash is unchanged;
+- 3 s or more have passed for voice (a tap on the app's dialog is exempt);
+- it has not expired (60 s) and has not been used (single use);
+- it is the latest pending request for the session.
+
+Only then is the action dispatched. If the manifest sets `step_up: device_pin`, the handler returns `needs_user_input` ("enter your UPI PIN on the screen"); **the PIN is always entered by tap, never by voice.** Voice prepares; the device authorises.
+
+## 6. Session and security
+- The tenant **backend** (never the app) calls `POST /v1/sessions` with its API key and gets a signed JWT (tenant, opaque `user_ref`, 15 min TTL). The app opens the voice page with the token in the URL fragment.
+- `GET /v1/bootstrap` returns the ElevenLabs conversation start parameters. With `ELEVENLABS_API_KEY` set it returns a signed URL, so the agent id is not public.
+- Tenant handlers re-validate every argument. They never trust the platform or the device.
+- The gateway trusts the device-supplied screen only for scoping; money-moving actions are protected by the server-signed token.
+
+## 7. Decision review
+
+| Decision | Why | Sufficient? | Outcome |
 |---|---|---|---|
-| **Integration** | MCP server, voice in an isolated WebView | Vendor SDK in the app; vendor widget only | An SDK shares the app's process and data and its outage can crash the app. MCP keeps the blast radius to one feature. |
-| **Tool protocol** | MCP (streamable HTTP) | Plain webhook tools; custom function-calling API | MCP is vendor-neutral: the same server works with another voice vendor or LLM host. Tools are self-describing. |
-| **State sync** | Server state + WebSocket push | Agent returns UI commands to the app; polling only | One source of truth. No client logic to keep in step with the agent. |
-| **Voice vendor** | ElevenLabs Agents | Bolna, Vapi, Retell, DIY (Deepgram + LLM + TTS) | Free tier, first-class custom MCP support, low setup effort. DIY gives control but costs latency tuning time. |
-| **Where validation lives** | Server code | System prompt | The model can be talked out of a prompt rule; it cannot skip a Python check. |
-| **MCP hosting** | Stateless, mock single-user | Per-session state | Survives free-tier restarts. Per-session state is the first production step (§5). |
+| WebView-isolated voice | Keep the vendor SDK out of the host process | Yes | Kept |
+| MCP as the only tool path | Vendor neutrality | No: needs sticky WebSocket relay and an unverified per-conversation header binding | Replaced by client tools plus `/v1/invoke`; MCP stays possible as a thin second front door (phone channel, webhook-only tenants) |
+| Domain logic in the platform | Demo convenience | No | Moved to `tenants/` |
+| 15 loan tools | Accuracy for one app | No | 9 generic tools plus manifest |
+| Server-side validation | Models can be talked out of prompt rules | Partly | Manifest-driven in the platform plus re-validation in tenant handlers |
+| Pending and 3 s rule inside app state | Block unprompted approval | No | Platform-owned signed token bound to args |
+| Public agent id | Simplicity | No | Signed URL from bootstrap |
+| One global session | Mock | No | JWT session per user |
 
-### 3.1 A2UI (Agent-to-User Interface) assessment
+Rejected: deriving tools by reading the UI (unreliable in fintech), one agent per tenant (setup per tenant), webhook-first execution (the gateway does not hold the user's tenant token on mobile).
 
-A2UI is Google's open protocol in which an agent sends a **declarative description of a UI** (a component tree as JSON) that the client renders using its own native components from an allow-listed catalog, instead of sending HTML or code.
+## 8. Limits and failure modes
+- Voice works only while the WebView is alive and in the foreground. Android may kill it in the background; an in-flight tool call is then lost and the agent hears a timeout.
+- The app keeps working by touch if voice fails.
+- `SessionStore` is in-memory (single instance). Production uses Redis behind the same interface.
+- Webhook execution (gateway calls the tenant backend with an HMAC-signed request and a tenant-minted scoped token) is designed in the manifest (`execution` field reserved) but not built.
+- The RN bridge is copied into each app by a script in the prototype; production ships it as a package.
 
-- **Good fit when** the agent must *generate* screens that do not exist yet (for example a personalised comparison table or a form built on the fly) and the host app has a trusted component catalog.
-- **Not a fit here** because the screen is fixed and already built; the need is to *drive* it, not *create* it. MCP tools plus server-pushed state do that with less surface area.
-- **Where it could be added later:** the agent answering "compare these offers" with a rendered comparison card, or a rich confirmation card, mapped to the app's existing components. Voice tool results would stay as spoken text.
-- A2UI is young; confirm current spec and renderer support for React Native before committing.
+## 9. Adding a new business (the product promise)
+1. Write `manifest.json`.
+2. Register handlers that wrap existing functions (about one per control, action and query).
+3. Add the bridge and a voice button to the app; add a backend route that mints a session.
+4. Receive an API key. No platform change, no new tool, no new agent.
 
-## 4. Failure modes and resilience
-
-| Failure | Behaviour |
-|---|---|
-| ElevenLabs down / minutes exhausted | Voice panel shows "Voice is unavailable… the rest of the app still works"; touch continues via REST. |
-| Mic permission denied | App explains why, offers *Try again* or *Open settings* (if blocked), and keeps working by touch. |
-| Backend asleep / restarting | App shows a connecting screen, retries the WebSocket with backoff and polls every 5 s. |
-| Agent hallucinates a value | Server rejects out-of-range or unknown input with a `FAILED:` message the agent must explain; state is unchanged. |
-| Agent tries to approve unprompted | Blocked by the pending-confirmation and 3-second rules. |
-| Result screen reached by mistake | *Back to offers* / *Resume application* restores the session; the Back key does the same after approval. |
-
-## 5. Production roadmap
-
-**Security**
-- Authenticate `/mcp` and the REST API; bind each ElevenLabs conversation to a signed session or user id.
-- Per-user, per-session state (today: one global session).
-- Signed, short-lived agent URLs instead of a public agent id; rate limiting on every endpoint.
-- Bundle the ElevenLabs client instead of loading it from a public CDN.
-- Treat tool results as data, never as instructions; keep PII out of prompts, logs and the audit trail.
-- Persistent, tamper-evident audit log with user id, tool, arguments and result.
-
-**Latency** (budget: speech end → first spoken word under ~1.5 s)
-- Use a fast small LLM, short tool results, and keep MCP in the same region as the voice vendor.
-- Optimistic UI for taps; stream TTS; log per-stage timings (STT, LLM, MCP, TTS).
-
-**Reliability and quality**
-- Run the smoke test in CI against a local server; add component tests for the app.
-- Health checks, alerts on tool error rate, and a feature flag to hide voice if it degrades.
-- Hindi / Hinglish agent and accessibility labels for Indian users.
-
-**Capabilities to add cheaply:** `get_offer_info` (answer without navigating), set amount and tenure in one call, "cheapest EMI" selection, affordability ("I can pay ₹12,000 a month"), prepayment calculator, repayment schedule screen.
-
-## 6. Testing
-
-- `backend/smoke_test.py` plays the voice agent (MCP client) and the phone (WebSocket) against any base URL and checks all tools, range limits, rounding, the confirmation rules (including the same-turn block) and live state push.
-- Manual: touch flows verified on a physical Android device (Samsung SM-G781B); the voice path needs an active ElevenLabs agent.
+## 10. Verification
+- Contract test: tool definitions come from one file and hash identically for every tenant.
+- Boundary test: `platform/` contains no tenant vocabulary.
+- Policy and confirmation unit tests; headless end-to-end run of the same tool calls against both manifests.
+- Device test with both APKs against the same agent.
