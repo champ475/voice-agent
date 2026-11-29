@@ -15,6 +15,12 @@ def test_tool_definitions_match_the_gateway_exactly():
     assert [t["name"] for t in tools] == policy.TOOLS and len(tools) == 9
 
 
+def test_voice_page_registers_exactly_the_same_tools():
+    html = (PLATFORM / "voice" / "voice.html").read_text(encoding="utf-8")
+    m = re.search(r"const TOOLS = \[(.*?)\];", html, re.S)
+    assert re.findall(r'"(\w+)"', m.group(1)) == policy.TOOLS
+
+
 def test_all_tool_parameters_are_strings():
     for t in json.loads(TOOLS.read_text(encoding="utf-8"))["tools"]:
         assert all(isinstance(v, str) for v in t["parameters"].values())

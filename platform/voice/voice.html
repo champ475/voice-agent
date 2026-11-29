@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Voice assistant</title>
+<style>
+  :root {
+    --bg: #1c1c1e; --panel: #2a2a2d; --text: #f2f2f4; --muted: #a0a0a8;
+    --purple: #8b1ff0; --purple-soft: #b57bff; --green: #2eb85c; --red: #ff5d5d;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; margin: 0; }
+  html, body { height: 100%; background: var(--bg); color: var(--text);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  body { display: flex; flex-direction: column; gap: 10px; padding: 12px 16px; overflow: hidden; }
+
+  .top { display: flex; align-items: center; gap: 14px; }
+  #mic { flex: none; width: 64px; height: 64px; border-radius: 50%; border: 0; background: var(--purple);
+    display: grid; place-items: center; cursor: pointer; position: relative; }
+  #mic:focus-visible { outline: 3px solid var(--purple-soft); outline-offset: 3px; }
+  #mic svg { width: 28px; height: 28px; fill: #fff; }
+  #mic::after { content: ""; position: absolute; inset: -6px; border-radius: 50%; border: 2px solid transparent; }
+
+  body[data-state="listening"] #mic { background: var(--green); }
+  body[data-state="listening"] #mic::after { border-color: var(--green); animation: ring 1.4s ease-out infinite; }
+  body[data-state="speaking"] #mic { background: var(--purple-soft); }
+  body[data-state="speaking"] #mic::after { border-color: var(--purple-soft); animation: ring 0.9s ease-out infinite; }
+  body[data-state="connecting"] #mic { background: #5a5a60; }
+  body[data-state="error"] #mic { background: var(--red); }
+  @keyframes ring { from { transform: scale(0.92); opacity: 1; } to { transform: scale(1.25); opacity: 0; } }
+  @media (prefers-reduced-motion: reduce) { #mic::after { animation: none !important; } }
+
+  #label { font-size: 18px; font-weight: 600; }
+  #hint { font-size: 13px; color: var(--muted); margin-top: 2px; line-height: 1.3; }
+
+  #log { flex: 1; min-height: 0; overflow-y: auto; background: var(--panel); border-radius: 12px; padding: 8px 12px;
+    font-size: 13px; line-height: 1.4; display: flex; flex-direction: column; gap: 6px; }
+  #log p.you { color: var(--muted); }
+  #log p.agent { color: var(--text); }
+  #log p.empty { color: var(--muted); }
+  #log p.sys { color: #7d7d86; font-family: ui-monospace, Menlo, monospace; font-size: 11px; word-break: break-word; }
+</style>
+</head>
+<body data-state="idle">
+  <div class="top">
+    <button id="mic" aria-label="Start or stop voice assistant">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 14a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v5a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z"/></svg>
+    </button>
+    <div>
+      <div id="label">Tap to talk</div>
+      <div id="hint">Tap the mic and say what you want to do</div>
+    </div>
+  </div>
+  <div id="log" aria-live="polite"><p class="empty">The conversation will appear here.</p></div>
+
+<script type="module">
+  import { Conversation } from "https://esm.sh/@elevenlabs/client@1.38.0";
+
+  // ---------------------------------------------------------------------------------------------
+  // Generic voice page. Knows nothing about any app. Flow for every tool call from the agent:
+  //   agent -> runTool() -> POST /v1/invoke (validate, confirm, audit) -> host app executes -> result back to the agent
+  // ---------------------------------------------------------------------------------------------
+  const TOOLS = ["get_context", "set_control", "adjust_control", "perform_action", "navigate", "query", "explain", "confirm", "cancel"];
+  const TOKEN = new URLSearchParams(location.hash.slice(1)).get("token");
+  const HOST_TIMEOUT_MS = 8000;
+  const forced = new URLSearchParams(location.search).get("conn");
+  const ORDER = forced === "websocket" ? ["websocket", "webrtc"] : ["webrtc", "websocket"];
+  const $ = (id) => document.getElementById(id);
+  let conv = null, busy = false, context = null, pendingToken = null, boot = null;
+  const waiters = new Map();
+
+  const withTimeout = (promise, ms, what) =>
+    Promise.race([promise, new Promise((_, rej) => setTimeout(() => rej(new Error("TIMEOUT: " + what)), ms))]);
+  const short = (x) => { try { return (typeof x === "string" ? x : JSON.stringify(x)).slice(0, 160); } catch { return String(x); } };
+
+  function setState(state, label, hint) {
+    document.body.dataset.state = state;
+    if (label) $("label").textContent = label;
+    if (hint !== undefined) $("hint").textContent = hint;
+  }
+  function addLine(role, text) {
+    const log = $("log");
+    log.querySelector(".empty")?.remove();
+    const p = document.createElement("p");
+    p.className = role === "user" ? "you" : role === "sys" ? "sys" : "agent";
+    p.textContent = (role === "user" ? "You: " : role === "sys" ? "" : "Assistant: ") + text;
+    log.appendChild(p);
+    while (log.children.length > 16) log.firstChild.remove();
+    log.scrollTop = log.scrollHeight;
+  }
+  const sys = (t) => addLine("sys", t);
+
+  // ---- API ----
+  async function api(path, body) {
+    const r = await fetch(path, {
+      method: body ? "POST" : "GET",
+      headers: { Authorization: "Bearer " + TOKEN, "Content-Type": "application/json" },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    if (!r.ok) throw new Error("HTTP " + r.status + " " + path);
+    return r.json();
+  }
+
+  // ---- host app bridge (React Native WebView, or a parent window on the web) ----
+  const inApp = !!window.ReactNativeWebView;
+  const hasHost = inApp || window.parent !== window;
+  function hostSend(msg) {
+    if (inApp) window.ReactNativeWebView.postMessage(JSON.stringify(msg));
+    else if (window.parent !== window) window.parent.postMessage({ voicePage: msg }, "*");
+  }
+  window.__voiceHost = (msg) => onHost(msg);                                  // React Native calls this
+  window.addEventListener("message", (e) => { if (e.data && e.data.voiceHost) onHost(e.data.voiceHost); });  // web host
+
+  function onHost(msg) {
+    if (!msg) return;
+    if (msg.type === "context") { context = msg.context; announceContext(); }
+    else if (msg.type === "result") { const w = waiters.get(msg.id); if (w) { waiters.delete(msg.id); w(msg.result); } }
+    else if (msg.type === "confirm_tap") tapped("confirm", { token: msg.token });
+    else if (msg.type === "cancel_tap") tapped("cancel", { token: msg.token });
+  }
+
+  function callHost(call) {
+    if (!hasHost) return Promise.resolve({ status: "failed", spoken: "The app is not connected to the voice page." });
+    const id = Math.random().toString(36).slice(2);
+    return new Promise((resolve) => {
+      const t = setTimeout(() => { waiters.delete(id); resolve({ status: "failed", spoken: "The app did not respond in time. Nothing may have happened; check the screen." }); }, HOST_TIMEOUT_MS);
+      waiters.set(id, (r) => { clearTimeout(t); resolve(r); });
+      hostSend({ type: "call", id, call });
+    });
+  }
+
+  // ---- context pushed to the agent (best effort; get_context always works) ----
+  let ctxTimer = null, lastSent = "";
+  function announceContext() {
+    clearTimeout(ctxTimer);
+    ctxTimer = setTimeout(() => {
+      if (!conv || !context) return;
+      const d = context.display || {};
+      const text = "Screen update. Current screen: " + context.screen + ". " + Object.entries(d).map(([k, v]) => k.replace(/_/g, " ") + " " + v).join(", ") + ".";
+      if (text === lastSent) return;
+      lastSent = text;
+      try { conv.sendContextualUpdate(text); } catch (e) { /* optional feature */ }
+    }, 500);
+  }
+  function tell(text) { try { conv?.sendContextualUpdate(text); } catch (e) { /* optional */ } }
+
+  // ---- one tool call ----
+  async function runTool(name, params, source = "voice") {
+    const d = await api("/v1/invoke", { tool: name, args: params || {}, context, source });
+    if (d.decision === "say") return d.spoken;
+    if (d.decision === "confirm") {
+      pendingToken = d.token;
+      hostSend({ type: "pending", token: d.token, summary: d.summary, expires_in: d.expires_in });
+      return d.spoken;
+    }
+    if (pendingToken) { hostSend({ type: "pending_clear" }); pendingToken = null; }
+    const res = await callHost(d.call);
+    if (res.context_patch && context) {
+      context = { ...context, values: { ...(context.values || {}), ...(res.context_patch.values || {}) }, display: { ...(context.display || {}), ...(res.context_patch.display || {}) } };
+    }
+    api("/v1/complete", { tool: name, kind: d.call.kind, id: d.call.id, status: res.status, source }).catch(() => {});
+    const prefix = res.status === "failed" ? "FAILED: " : res.status === "needs_user_input" ? "ACTION NEEDED ON THE SCREEN (the user must do this by tapping, never by voice): " : "";
+    return prefix + (res.spoken || "Done.");
+  }
+
+  async function tapped(name, params) {
+    try {
+      const out = await runTool(name, params, "tap");
+      if (name === "cancel") { hostSend({ type: "pending_clear" }); pendingToken = null; }
+      sys("tap " + name + ": " + short(out));
+      tell("The user pressed " + name + " on the screen. Result: " + out);
+    } catch (e) { sys("tap " + name + " failed: " + short(e.message)); }
+  }
+
+  const clientTools = Object.fromEntries(TOOLS.map((name) => [name, async (params) => {
+    try { const out = await runTool(name, params); sys(name + " " + short(params || {}) + " -> " + short(out)); return out; }
+    catch (e) { sys(name + " error: " + short(e.message)); return "FAILED: the assistant could not reach the service. " + short(e.message); }
+  }]));
+
+  // ---- diagnostics: log the browser calls that can stall inside a WebView ----
+  (function instrument() {
+    try {
+      const chrome = (navigator.userAgent.match(/Chrome\/(\d+)/) || [])[1];
+      sys("App mic permission: " + (window.__nativeMic || "n/a (not in app)"));
+      sys("WebView Chrome " + (chrome || "?") + " | AudioWorklet " + (typeof AudioWorkletNode !== "undefined" ? "yes" : "NO") +
+          " | WebRTC " + (typeof RTCPeerConnection !== "undefined" ? "yes" : "NO") + " | host " + (inApp ? "app" : hasHost ? "web" : "none"));
+      const md = navigator.mediaDevices;
+      if (md && md.getUserMedia) {
+        const orig = md.getUserMedia.bind(md);
+        md.getUserMedia = async (c) => {
+          sys("mic: asking");
+          try { const st = await orig(c); sys("mic: granted"); return st; }
+          catch (e) { sys("mic: " + (e.name || e)); throw e; }
+        };
+      } else { sys("mic: navigator.mediaDevices missing"); }
+    } catch (e) { /* diagnostics must never break the page */ }
+  })();
+
+  function fail(e) {
+    console.error(e);
+    const raw = (e && e.message) ? e.message : short(e);
+    let msg = "Could not start the assistant.";
+    if (e && (e.name === "NotAllowedError" || /permission|denied/i.test(raw))) msg = "Microphone is blocked. Allow microphone access for the app in Android settings.";
+    else if (/HTTP 401/.test(raw)) msg = "This voice session expired. Close the panel and open it again.";
+    else if (/TIMEOUT/.test(raw)) msg = "No answer from the voice service. Check the agent is available and has free minutes left.";
+    else if (raw) msg = raw;
+    conv = null;
+    setState("error", "Something went wrong", msg + " Tap the mic to retry.");
+  }
+
+  async function attempt(mode) {
+    sys("connecting via " + mode + "…");
+    let cancelled = false;
+    const session = Conversation.startSession({
+      ...(boot.signed_url ? { signedUrl: boot.signed_url } : { agentId: boot.agent_id }),
+      connectionType: mode,
+      textOnly: false,
+      dynamicVariables: boot.dynamic_variables,
+      clientTools,
+      onStatusChange: (st) => !cancelled && sys("status: " + short(st)),
+      onConnect: () => { if (cancelled) return; sys("connected (" + mode + ")"); setState("listening", "Listening", "Say what you want to do. Tap the mic to stop."); announceContext(); },
+      onDisconnect: (d) => { if (cancelled) return; sys("disconnected: " + short(d)); conv = null; setState("idle", "Tap to talk", "Tap the mic and say what you want to do"); },
+      onModeChange: ({ mode: m }) => {
+        if (cancelled) return;
+        if (m === "speaking") setState("speaking", "Speaking", "Tap the mic to stop");
+        else setState("listening", "Listening", "Tap the mic to stop");
+      },
+      onMessage: ({ role, message }) => message && addLine(role, message),
+      onError: (m, ctx) => sys("onError: " + short(m) + (ctx ? " " + short(ctx) : "")),
+    });
+    session.then((c) => { if (cancelled) c.endSession().catch(() => {}); }, () => {});
+    try { return await withTimeout(session, 15000, "connecting via " + mode); }
+    catch (e) { cancelled = true; throw e; }
+  }
+
+  async function start() {
+    if (!TOKEN) { setState("error", "Voice not set up", "No session token. Open this page from the app."); return; }
+    setState("connecting", "Connecting…", "One moment");
+    let last = null;
+    try { boot = await api("/v1/bootstrap"); } catch (e) { fail(e); return; }
+    if (!boot.agent_id && !boot.signed_url) { setState("error", "Voice not set up", "The platform has no ELEVENLABS_AGENT_ID configured."); return; }
+    for (const mode of ORDER) {
+      try { conv = await attempt(mode); return; }
+      catch (e) {
+        last = e;
+        sys(mode + " failed: " + ((e && e.message) || short(e)));
+        if (e && (e.name === "NotAllowedError" || /permission|denied/i.test(String(e.message)))) break;
+      }
+    }
+    fail(last);
+  }
+
+  async function stop() {
+    try { await conv?.endSession(); } catch (e) { console.error(e); }
+    conv = null;
+    if (pendingToken) { hostSend({ type: "pending_clear" }); pendingToken = null; }
+    setState("idle", "Tap to talk", "Tap the mic and say what you want to do");
+  }
+
+  $("mic").addEventListener("click", async () => {
+    if (busy) return;
+    busy = true;
+    try { conv ? await stop() : await start(); } finally { busy = false; }
+  });
+  window.addEventListener("pagehide", () => { conv?.endSession(); });
+  window.addEventListener("error", (ev) => sys("page error: " + ev.message));
+  window.addEventListener("unhandledrejection", (ev) => sys("promise error: " + short((ev.reason && ev.reason.message) || ev.reason)));
+  hostSend({ type: "ready" });
+</script>
+</body>
+</html>
