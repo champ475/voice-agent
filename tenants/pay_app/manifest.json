@@ -1,0 +1,136 @@
+{
+  "tenant": "pay",
+  "name": "the payments app",
+  "locale": "en-IN",
+  "screens": {
+    "*": {
+      "label": "any",
+      "destinations": ["home", "back"]
+    },
+    "home": {
+      "label": "home",
+      "actions": ["send_money", "hide_balance"],
+      "queries": ["balance", "recent_transactions", "account_info"],
+      "destinations": ["scan_qr", "send", "history", "account"]
+    },
+    "qr": {
+      "label": "scan any QR",
+      "destinations": ["send"]
+    },
+    "send": {
+      "label": "send money to a mobile number",
+      "controls": ["recipient", "amount", "note"],
+      "actions": ["send_money"],
+      "queries": ["balance"]
+    },
+    "pin": {
+      "label": "UPI PIN entry"
+    },
+    "result": {
+      "label": "payment result",
+      "queries": ["recent_transactions"]
+    },
+    "history": {
+      "label": "payment history",
+      "queries": ["recent_transactions"]
+    },
+    "account": {
+      "label": "account",
+      "queries": ["account_info"]
+    }
+  },
+  "controls": {
+    "recipient": {
+      "type": "text",
+      "label": "Recipient",
+      "synonyms": ["pay to", "send to", "mobile number", "contact", "receiver"],
+      "pattern": "\\d{10}|[A-Za-z][A-Za-z ]{1,29}"
+    },
+    "amount": {
+      "type": "number",
+      "label": "Amount",
+      "synonyms": ["money", "rupees", "payment amount"],
+      "min": 1,
+      "max": 100000,
+      "step": 1,
+      "range_spoken": "1 to 1 lakh rupees"
+    },
+    "note": {
+      "type": "text",
+      "label": "Note",
+      "synonyms": ["message", "remark", "description"],
+      "pattern": "[A-Za-z0-9 ,.'-]{1,40}"
+    }
+  },
+  "actions": {
+    "send_money": {
+      "label": "Send money",
+      "synonyms": ["pay", "transfer", "send", "make a payment"],
+      "risk": "high",
+      "args": { "to": "string", "amount": "number", "note": "string?" },
+      "confirm_template": "Send {args.amount} rupees to {args.to}",
+      "step_up": "device_pin",
+      "disclosure": "This is a demo app; no real money moves."
+    },
+    "hide_balance": {
+      "label": "Hide the balance",
+      "synonyms": ["hide balance", "cover balance"],
+      "risk": "write"
+    }
+  },
+  "queries": {
+    "balance": {
+      "label": "Account balance",
+      "synonyms": ["check balance", "how much money do I have", "bank balance", "wallet balance"]
+    },
+    "recent_transactions": {
+      "label": "Recent payments",
+      "synonyms": ["transactions", "history", "last payments", "recent transactions"]
+    },
+    "account_info": {
+      "label": "Account and UPI ID details",
+      "synonyms": ["my upi id", "bank details", "account details", "account number"]
+    }
+  },
+  "destinations": {
+    "scan_qr": {
+      "label": "Scan any QR",
+      "synonyms": ["open qr", "qr scanner", "scan qr", "scan a code", "scanner"]
+    },
+    "send": {
+      "label": "Pay to a mobile number",
+      "synonyms": ["send money screen", "to mobile number", "pay screen", "transfer screen"]
+    },
+    "history": {
+      "label": "Payment history",
+      "synonyms": ["transaction history", "passbook", "past payments"]
+    },
+    "account": {
+      "label": "My account",
+      "synonyms": ["profile", "my profile", "account screen"]
+    },
+    "home": {
+      "label": "Home",
+      "synonyms": ["main screen", "home screen", "start"]
+    },
+    "back": {
+      "label": "Back",
+      "synonyms": ["go back", "close", "cancel"]
+    }
+  },
+  "glossary": {
+    "upi": "UPI lets you send money instantly from your bank account using a mobile number, a UPI ID or a QR code.",
+    "upi pin": "The UPI PIN is a secret 4 or 6 digit code that approves a payment or shows your balance. You type it on the screen; never say it aloud.",
+    "qr": "A QR code is a square barcode. Scan a shop's QR to pay without typing anything.",
+    "upi id": "A UPI ID is like an email address for money, for example name at bank."
+  },
+  "context_schema": {
+    "recipient": "spoken_ok",
+    "amount": "spoken_ok",
+    "note": "spoken_ok",
+    "balance_status": "spoken_ok",
+    "last_event": "spoken_ok"
+  },
+  "prompt_fragment": "This is a UPI payments app (a demo; no real money moves). Screens: home with quick actions, scan any QR, send money to a mobile number, payment history and account. All money is in Indian rupees; say amounts the way a person does, for example 'five hundred rupees'. To pay someone, call perform_action with action send_money and args containing to (a saved contact name such as Rohan, or a 10 digit mobile number) and amount; it can be done from the home screen directly. The balance is hidden until the user enters their UPI PIN: when you ask for the balance and the result says ACTION NEEDED ON THE SCREEN, tell the user to enter their PIN on the screen, and when they say they have done it, ask for the balance again. After a payment is confirmed, the app opens the PIN screen: tell the user to enter their UPI PIN on the screen to complete it. Never ask for, listen to or repeat a PIN. The screen update 'last event' tells you how a payment ended.",
+  "first_message": "Hi! I can check your balance, send money to a mobile number, open the QR scanner or show your payment history. What would you like to do?"
+}
