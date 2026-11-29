@@ -1,5 +1,4 @@
-"""Shared plumbing used by both the REST API (touch UI) and the MCP tools (voice agent)."""
-import asyncio
+"""Shared plumbing for the REST API: one session, one place that runs an action and pushes the new state to the phone."""
 from fastapi import WebSocket
 
 from loan import LoanSession
@@ -38,11 +37,3 @@ async def act(fn, *args, source: str):
     ok, message = fn(*args, source=source)
     await manager.broadcast()
     return ok, message
-
-
-async def expiry_loop():
-    """Clears expired confirmations and tells the app, so the confirm dialog disappears."""
-    while True:
-        await asyncio.sleep(3)
-        if session.expire_pending():
-            await manager.broadcast()

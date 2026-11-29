@@ -1,0 +1,114 @@
+{
+  "tenant": "loan",
+  "name": "the loan app",
+  "locale": "en-IN",
+  "screens": {
+    "home": {
+      "label": "loan offers",
+      "controls": ["amount", "offer"],
+      "actions": ["view_details", "continue", "exit"],
+      "queries": ["compare"],
+      "destinations": ["all_offers"]
+    },
+    "details": {
+      "label": "offer details",
+      "controls": ["amount", "offer"],
+      "actions": ["view_details", "continue", "exit"],
+      "queries": ["compare"],
+      "destinations": ["back"]
+    },
+    "all_offers": {
+      "label": "all offers",
+      "controls": ["amount", "offer"],
+      "actions": ["view_details", "continue", "exit"],
+      "queries": ["compare"],
+      "destinations": ["back"]
+    },
+    "approved": {
+      "label": "offer approved",
+      "actions": ["resume", "start_over"]
+    },
+    "exited": {
+      "label": "application closed",
+      "actions": ["resume", "start_over"]
+    }
+  },
+  "controls": {
+    "amount": {
+      "type": "number",
+      "label": "Loan amount",
+      "synonyms": ["amount", "loan", "slider"],
+      "min": 10000,
+      "max": 350000,
+      "step": 5000,
+      "range_spoken": "10 thousand to 3 lakh 50 thousand rupees, in steps of 5 thousand"
+    },
+    "offer": {
+      "type": "choice",
+      "label": "Selected offer (tenure in months)",
+      "synonyms": ["offer", "plan", "tenure", "month plan"],
+      "options": ["12", "18", "24", "30", "36"]
+    }
+  },
+  "actions": {
+    "view_details": {
+      "label": "View offer details",
+      "synonyms": ["details", "show details", "open details", "offer details"],
+      "risk": "write",
+      "args": { "tenure": "number?" }
+    },
+    "continue": {
+      "label": "Continue and approve the selected offer",
+      "synonyms": ["approve", "apply", "proceed", "accept", "continue"],
+      "risk": "high",
+      "confirm_template": "Approve and continue with the {ctx.offer_spoken}"
+    },
+    "exit": {
+      "label": "Exit the application",
+      "synonyms": ["quit", "cancel application", "close application", "leave"],
+      "risk": "high",
+      "confirm_template": "Exit the loan application"
+    },
+    "resume": {
+      "label": "Resume the application and return to the offers",
+      "synonyms": ["back to offers", "go back to offers", "resume application"],
+      "risk": "write"
+    },
+    "start_over": {
+      "label": "Start over with the defaults",
+      "synonyms": ["reset", "restart"],
+      "risk": "write"
+    }
+  },
+  "queries": {
+    "compare": {
+      "label": "Compare the two offers shown",
+      "synonyms": ["which offer is better", "difference between offers", "compare offers"]
+    }
+  },
+  "destinations": {
+    "all_offers": {
+      "label": "All offers",
+      "synonyms": ["view all offers", "show all offers", "other options", "all plans"]
+    },
+    "back": {
+      "label": "Back",
+      "synonyms": ["go back", "close", "close this"]
+    }
+  },
+  "glossary": {
+    "emi": "EMI is the fixed amount you pay every month. It covers part of the loan and part of the interest.",
+    "interest": "The interest rate is charged every month on the amount you still owe, not on the original amount.",
+    "tenure": "Tenure is how many months you take to repay. A longer tenure lowers the EMI but costs more interest overall.",
+    "processing fee": "The processing fee is a one-time charge of 2 percent of the loan amount (mock figure).",
+    "total payable": "Total payable is the EMI multiplied by the number of months. It is the principal plus all the interest.",
+    "prepayment": "Prepayment means paying the loan off early. In this mock, early closure is allowed after 6 months with a 4 percent charge."
+  },
+  "context_schema": {
+    "amount": "spoken_ok",
+    "offer": "spoken_ok",
+    "offer_spoken": "spoken_ok"
+  },
+  "prompt_fragment": "This is a personal-loan app. The screen has a loan amount slider and loan offers, each with a tenure in months and a monthly EMI. All money is in Indian rupees and people speak in lakh and thousand: '3 lakh' is 300000, 'two and a half lakh' is 250000, '50k' is 50000. 'This offer' means the currently selected offer, so call view_details without a tenure. Amounts from 10 thousand to 3 lakh 50 thousand rupees are valid: always call set_control for the amount and let the server validate; do not refuse a value yourself. Approving or exiting needs the user's confirmation. If the application was approved or closed and the user wants to go back, use the resume action.",
+  "first_message": "Hi! I can change your loan amount, show offer details, or compare offers. What would you like to do?"
+}

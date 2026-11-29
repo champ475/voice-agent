@@ -1,12 +1,13 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ActivityIndicator, Alert, AppState, BackHandler, Linking, Modal, PermissionsAndroid, Platform,
+  ActivityIndicator, AppState, BackHandler, Modal,
   Pressable, ScrollView, StatusBar, StyleSheet, Text, View, useWindowDimensions,
 } from "react-native";
 import Slider from "@react-native-community/slider";
-import { WebView } from "react-native-webview";
 import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
 import { BACKEND_URL, WS_URL } from "./config";
+// Voice = the platform's host SDK (one file). The app only supplies handlers that call its OWN backend.
+import { VoiceDock, createRouter, requestMic, done, failed } from "./src/voice";
 
 // ---------- helpers ----------
 const inr = (n) => {
@@ -16,6 +17,16 @@ const inr = (n) => {
   while (head.length > 2) { out.unshift(head.slice(-2)); head = head.slice(0, -2); }
   if (head) out.unshift(head);
   return "₹" + [...out, s.slice(-3)].join(",");
+};
+
+// How this app says amounts aloud (the voice platform never formats business values).
+const spokenInr = (n) => {
+  const lakh = Math.floor(n / 100000), thousand = Math.floor((n % 100000) / 1000), rest = n % 1000;
+  const parts = [];
+  if (lakh) parts.push(`${lakh} lakh`);
+  if (thousand) parts.push(`${thousand} thousand`);
+  if (rest || !parts.length) parts.push(String(rest));
+  return parts.join(" ") + " rupees";
 };
 
 const C = {
@@ -37,16 +48,22 @@ function useLoan() {
     noticeTimer.current = setTimeout(() => setNotice(null), 3500);
   }, []);
 
+  // one code path to the backend for touch AND voice; `source` only labels the activity feed
+  const api = useCallback(async (path, body, source = "app") => {
+    const r = await fetch(BACKEND_URL + path, {
+      method: "POST", headers: { "Content-Type": "application/json", "X-Source": source }, body: JSON.stringify(body || {}),
+    });
+    const j = await r.json();
+    if (j.state) setState(j.state);
+    return j;
+  }, []);
+
   const call = useCallback(async (path, body) => {
     try {
-      const r = await fetch(BACKEND_URL + path, {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}),
-      });
-      const j = await r.json();
-      if (j.state) setState(j.state);
+      const j = await api(path, body);
       if (j.ok === false) say(j.message);
     } catch (e) { say("Can't reach the server. Check your connection."); }
-  }, [say]);
+  }, [api, say]);
 
   const refresh = useCallback(async () => {
     try {
@@ -73,7 +90,7 @@ function useLoan() {
     return () => { closed = true; clearTimeout(timer); clearInterval(poll); ws && ws.close(); sub.remove(); };
   }, [refresh]);
 
-  return { state, live, notice, error, call };
+  return { state, live, notice, error, call, api };
 }
 
 // ---------- small components ----------
@@ -198,19 +215,21 @@ function ResultView({ state, call }) {
   );
 }
 
-function ConfirmDialog({ pending, call }) {
+// One dialog for both paths: the Continue/Exit buttons (touch) and a confirmation requested by voice.
+function ConfirmDialog({ dlg }) {
+  const pending = dlg;
   return (
-    <Modal transparent visible={!!pending} animationType="fade" onRequestClose={() => call("/api/cancel")}>
+    <Modal transparent visible={!!pending} animationType="fade" onRequestClose={() => dlg?.onCancel()}>
       <View style={s.scrim}>
         <View style={s.dialog}>
           <Text style={s.dialogTitle}>Please confirm</Text>
           <Text style={s.dialogBody}>{pending?.summary}.</Text>
-          <Text style={s.dialogHint}>You can tap a button or say “yes” or “no”.</Text>
+          <Text style={s.dialogHint}>{voiceOpen ? "You can tap a button or say “yes” or “no”." : "Tap a button to continue."}</Text>
           <View style={{ flexDirection: "row", gap: 12, marginTop: 18 }}>
-            <Pressable style={[s.dialogBtn, { backgroundColor: "#3b3b3b" }]} onPress={() => call("/api/cancel")}>
+            <Pressable style={[s.dialogBtn, { backgroundColor: "#3b3b3b" }]} onPress={() => dlg?.onCancel()}>
               <Text style={s.continueText}>Cancel</Text>
             </Pressable>
-            <Pressable style={[s.dialogBtn, { backgroundColor: C.purple }]} onPress={() => call("/api/confirm")}>
+            <Pressable style={[s.dialogBtn, { backgroundColor: C.purple }]} onPress={() => dlg?.onConfirm()}>
               <Text style={s.continueText}>Confirm</Text>
             </Pressable>
           </View>
@@ -220,60 +239,17 @@ function ConfirmDialog({ pending, call }) {
   );
 }
 
-function VoicePanel({ onClose, activity, micStatus }) {
-  const [reload, setReload] = useState(0);
-  const [failed, setFailed] = useState(false);
-  const { height } = useWindowDimensions();
-  // about a third of the screen, so the offers stay visible while talking
-  const panelHeight = Math.min(300, Math.max(230, Math.round(height * 0.33)));
-  return (
-    <View style={[s.voice, { height: panelHeight }]}>
-      <View style={s.voiceHead}>
-        <Text style={s.voiceTitle}>Voice assistant</Text>
-        <View style={{ flexDirection: "row", gap: 18 }}>
-          {/* Fallback: the same voice page in the phone's browser. State still syncs live to this screen. */}
-          <Pressable onPress={() => Linking.openURL(BACKEND_URL + "/voice")} hitSlop={12}>
-            <Text style={s.voiceClose}>Open in browser ↗</Text>
-          </Pressable>
-          <Pressable onPress={onClose} hitSlop={12}><Text style={s.voiceClose}>Close ✕</Text></Pressable>
-        </View>
-      </View>
-      {activity?.length > 0 && (
-        <View style={s.activity}>
-          {activity.slice(0, 2).map((a, i) => (
-            <Text key={a.ts + a.action + i} numberOfLines={1} style={s.activityText}>
-              {a.source === "voice" ? "🎙" : "👆"} {a.action} · {a.detail}
-            </Text>
-          ))}
-        </View>
-      )}
-      {failed ? (
-        <Pressable style={s.voiceFail} onPress={() => { setFailed(false); setReload((n) => n + 1); }}>
-          <Text style={s.voiceFailText}>Voice is unavailable right now. The rest of the app still works.{"\n"}Tap to retry.</Text>
-        </Pressable>
-      ) : (
-        <WebView
-          key={reload}
-          source={{ uri: BACKEND_URL + "/voice" }}
-          style={{ flex: 1, backgroundColor: "#1c1c1e" }}
-          javaScriptEnabled domStorageEnabled originWhitelist={["*"]}
-          mediaPlaybackRequiresUserAction={false} allowsInlineMediaPlayback
-          mediaCapturePermissionGrantType="grant"
-          injectedJavaScriptBeforeContentLoaded={`window.__nativeMic = ${JSON.stringify(micStatus || "unknown")}; true;`}
-          onError={() => setFailed(true)} onHttpError={() => setFailed(true)}
-        />
-      )}
-    </View>
-  );
-}
-
 // ---------- main screen ----------
 function Main() {
   const insets = useSafeAreaInsets();
-  const { state, live, notice, error, call } = useLoan();
+  const { state, live, notice, error, call, api } = useLoan();
   const [voiceOpen, setVoiceOpen] = useState(false);
-  const [micStatus, setMicStatus] = useState("unknown");
   const [sliderValue, setSliderValue] = useState(null);
+  const [dlg, setDlg] = useState(null);          // confirmation dialog (touch or voice)
+  const dock = useRef(null);
+  const dlgTimer = useRef(null);
+  const { height } = useWindowDimensions();
+  const dockHeight = Math.min(300, Math.max(230, Math.round(height * 0.33)));   // keeps the offers visible while talking
 
   useEffect(() => { if (state) setSliderValue(state.amount); }, [state?.amount]);
 
@@ -287,25 +263,61 @@ function Main() {
     return () => sub.remove();
   }, [state?.screen, voiceOpen, call]);
 
-  const openVoice = async function openVoice() {
-    if (Platform.OS === "android") {
-      const r = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.RECORD_AUDIO);
-      setMicStatus(r);
-      if (r !== PermissionsAndroid.RESULTS.GRANTED) {
-        const blocked = r === PermissionsAndroid.RESULTS.NEVER_ASK_AGAIN;
-        Alert.alert(
-          "Microphone access needed",
-          blocked
-            ? "Microphone access is turned off for this app. Turn it on in Settings to talk to the assistant. You can still use the app by touch."
-            : "The voice assistant needs the microphone to hear you. You can still use the app by touch.",
-          blocked
-            ? [{ text: "Not now", style: "cancel" }, { text: "Open settings", onPress: () => Linking.openSettings() }]
-            : [{ text: "Not now", style: "cancel" }, { text: "Try again", onPress: () => openVoice() }],
-        );
-        return;
-      }
-    }
-    setVoiceOpen(true);
+  const openVoice = async () => { if (await requestMic()) setVoiceOpen(true); };
+
+  // ---- voice: tell the platform what is on screen, and run what it asks through the app's own backend ----
+  const context = useMemo(() => {
+    if (!state) return null;
+    const o = state.offers.find((x) => x.tenure === state.selected);
+    return {
+      screen: state.screen,
+      values: { amount: state.amount, offer: String(state.selected) },
+      display: {
+        amount: spokenInr(state.amount),
+        offer: `${state.selected} months, EMI ${o.emi.toLocaleString("en-IN")} rupees a month`,
+        offer_spoken: `${state.selected} month offer of ${spokenInr(state.amount)} (EMI ${o.emi.toLocaleString("en-IN")} rupees a month)`,
+      },
+    };
+  }, [state?.screen, state?.amount, state?.selected]);
+
+  const router = useMemo(() => {
+    const v = async (path, body) => {
+      try { const j = await api(path, body, "voice"); return j.ok ? done(j.message) : failed(j.message); }
+      catch (e) { return failed("The app could not reach its server."); }
+    };
+    return createRouter({
+      controls: { amount: ({ value }) => v("/api/amount", { amount: value }), offer: ({ value }) => v("/api/select", { tenure: Number(value) }) },
+      actions: {
+        view_details: ({ tenure }) => v("/api/details", { tenure: tenure ?? null }),
+        continue: () => v("/api/continue"), exit: () => v("/api/exit"),
+        resume: () => v("/api/reopen"), start_over: () => v("/api/reset"),
+      },
+      queries: { compare: () => v("/api/compare") },
+      destinations: { all_offers: () => v("/api/all-offers"), back: () => v("/api/back") },
+    });
+  }, [api]);
+
+  const getVoiceUrl = useCallback(async () => {
+    const r = await fetch(BACKEND_URL + "/api/voice-session", { method: "POST" });
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    return (await r.json()).voice_url;
+  }, []);
+
+  const closeDlg = () => { clearTimeout(dlgTimer.current); setDlg(null); };
+  const onVoicePending = ({ token, summary, expires_in }) => {
+    clearTimeout(dlgTimer.current);
+    setDlg({
+      summary,
+      onConfirm: () => { closeDlg(); dock.current?.confirm(token); },
+      onCancel: () => { closeDlg(); dock.current?.cancel(token); },
+    });
+    dlgTimer.current = setTimeout(() => setDlg(null), (expires_in || 60) * 1000);
+  };
+  // touch path: the app asks the user itself, then calls its own backend
+  const askTouch = (summary, path) => setDlg({ summary, onConfirm: () => { closeDlg(); call(path); }, onCancel: closeDlg });
+  const approveSummary = () => {
+    const o = state.offers.find((x) => x.tenure === state.selected);
+    return `Approve and continue with the ${state.selected} month offer of ${inr(state.amount)} (EMI ${inr(o.emi)})`;
   };
 
   if (!state) {
@@ -336,7 +348,7 @@ function Main() {
           {/* header: amount + slider */}
           <View style={[s.header, { paddingTop: insets.top + 12 }]}>
             <View style={s.headerTop}>
-              <Pressable hitSlop={12} onPress={() => call("/api/request/exit")} accessibilityLabel="Exit"><Text style={s.back}>←</Text></Pressable>
+              <Pressable hitSlop={12} onPress={() => askTouch("Exit the loan application", "/api/exit")} accessibilityLabel="Exit"><Text style={s.back}>←</Text></Pressable>
               <Text style={[s.live, { color: live ? C.green : C.muted }]}>● {live ? "Live" : "Reconnecting"}</Text>
               <Pressable style={s.help} onPress={openVoice} accessibilityLabel="Help"><Text style={s.helpText}>?</Text></Pressable>
             </View>
@@ -384,7 +396,21 @@ function Main() {
         </>
       )}
 
-      {voiceOpen && <VoicePanel onClose={() => setVoiceOpen(false)} activity={state.activity} micStatus={micStatus} />}
+      {voiceOpen && (
+        <>
+          {state.activity?.length > 0 && (
+            <View style={s.activity}>
+              {state.activity.slice(0, 2).map((a, i) => (
+                <Text key={a.ts + a.action + i} numberOfLines={1} style={s.activityText}>
+                  {a.source === "voice" ? "🎙" : "👆"} {a.action} · {a.detail}
+                </Text>
+              ))}
+            </View>
+          )}
+          <VoiceDock ref={dock} height={dockHeight} getVoiceUrl={getVoiceUrl} onCall={router} context={context}
+            onPending={onVoicePending} onPendingClear={closeDlg} onClose={() => { setVoiceOpen(false); closeDlg(); }} />
+        </>
+      )}
 
       {!closed && (
         <View style={[s.bottom, { paddingBottom: Math.max(insets.bottom, 12) }]}>
@@ -395,14 +421,14 @@ function Main() {
                 <Text style={s.askText} maxFontSizeMultiplier={1.1}>Ask</Text>
               </Pressable>
             )}
-            <Pressable style={[s.continue, { flex: 1 }]} onPress={() => call("/api/request/continue")}>
+            <Pressable style={[s.continue, { flex: 1 }]} onPress={() => askTouch(approveSummary(), "/api/continue")}>
               <Text style={s.continueText}>Continue</Text>
             </Pressable>
           </View>
         </View>
       )}
 
-      <ConfirmDialog pending={state.pending} call={call} />
+      <ConfirmDialog dlg={dlg} />
     </View>
   );
 }
@@ -475,7 +501,7 @@ const s = StyleSheet.create({
   voiceHead: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", paddingHorizontal: 16, paddingTop: 10 },
   voiceTitle: { color: C.text, fontSize: 15, fontWeight: "600" },
   voiceClose: { color: C.lilac, fontSize: 14, fontWeight: "600" },
-  activity: { paddingHorizontal: 16, paddingTop: 6, gap: 2 },
+  activity: { paddingHorizontal: 16, paddingVertical: 6, gap: 2, backgroundColor: "#1c1c1e" },
   activityText: { color: C.muted, fontSize: 12 },
   voiceFail: { flex: 1, alignItems: "center", justifyContent: "center", padding: 20 },
   voiceFailText: { color: C.muted, textAlign: "center", lineHeight: 21 },
