@@ -32,29 +32,82 @@ python -m pytest -q          # 50 tests: engine, confirmation, contract, and bot
 ```
 The end-to-end tests start the platform and the tenant backends as **separate processes** and drive them the way the voice page and the app would.
 
-## Deploy (three separate services + two APKs)
-Any host that runs Python works (Railway or Render). Create three services from this repo:
+## Setup, start to finish (Railway)
+Do the steps in order. Total time about 45 minutes. You need: a GitHub repo with this code pushed, a Railway account, an ElevenLabs account, an Expo account (free), Node 18+ and Python 3.11+.
 
-| Service | Root directory | Start command | Environment |
-|---|---|---|---|
-| Platform | `platform` | `uvicorn gateway.main:app --host 0.0.0.0 --port $PORT` | `TENANT_KEYS=loan=<secret1>,pay=<secret2>`, `PLATFORM_SECRET=<random>`, `PUBLIC_URL=https://<platform-url>`, `ELEVENLABS_AGENT_ID=agent_...` (optional `ELEVENLABS_API_KEY` for a private agent) |
-| Loan backend | `tenants/loan_app/backend` | `uvicorn main:app --host 0.0.0.0 --port $PORT` | `PLATFORM_URL=https://<platform-url>`, `PLATFORM_TENANT_KEY=<secret1>` |
-| Pay backend | `tenants/pay_app/backend` | `uvicorn main:app --host 0.0.0.0 --port $PORT` | `PLATFORM_URL=https://<platform-url>`, `PLATFORM_TENANT_KEY=<secret2>` |
+### Step 0. Run the tests locally (optional, 2 minutes)
+See "Run the tests" above. Green means the code is fine before you deploy.
 
-`render.yaml` describes the same three services for Render. Each backend registers its manifest with the platform at start-up; check `<backend>/health` shows `"platform_registered": true`.
+### Step 1. Push the repo
+```bash
+git push origin main
+```
 
-## One-time agent setup
-Follow [`platform/agent/agent_setup.md`](platform/agent/agent_setup.md): create one agent, paste `base_prompt.md`, add the 9 all-string client tools. The first device test also checks the vendor assumptions listed in [`docs/SPIKES.md`](docs/SPIKES.md).
+### Step 2. Deploy the platform on Railway
+1. Railway -> **New Project** -> **Deploy from GitHub repo** -> pick this repo. Railway creates one service. Rename it `voice-platform`.
+2. Service -> **Settings**:
+   - **Root Directory**: `platform`
+   - **Custom Start Command**: `uvicorn gateway.main:app --host 0.0.0.0 --port $PORT`
+   - **Healthcheck Path**: `/health`
+   - **Networking** -> **Generate Domain**. Copy the URL, e.g. `https://voice-platform-production.up.railway.app`.
+3. Service -> **Variables**:
 
-## Build the two apps
+| Variable | Value |
+|---|---|
+| `TENANT_KEYS` | `loan=<secret1>,pay=<secret2>` (make up two long random strings, e.g. `openssl rand -hex 24`) |
+| `PLATFORM_SECRET` | another long random string (signs session and confirmation tokens; keep it stable) |
+| `PUBLIC_URL` | the platform URL from above (no trailing slash) |
+| `ELEVENLABS_AGENT_ID` | fill in after Step 4 |
+| `ELEVENLABS_API_KEY` | optional: only for a private agent (signed URLs) |
+
+4. Open `<platform-url>/health`: it must return `ok`.
+
+### Step 3. Deploy the two tenant backends on Railway
+Same project -> **New** -> **GitHub Repo** (same repo) twice. For each service:
+
+| | Loan backend | Pay backend |
+|---|---|---|
+| Name | `loan-backend` | `pay-backend` |
+| Root Directory | `tenants/loan_app/backend` | `tenants/pay_app/backend` |
+| Custom Start Command | `uvicorn main:app --host 0.0.0.0 --port $PORT` | same |
+| Healthcheck Path | `/health` | `/health` |
+| Domain | Generate Domain | Generate Domain |
+| `PLATFORM_URL` | the platform URL | the platform URL |
+| `PLATFORM_TENANT_KEY` | `<secret1>` (the `loan=` value) | `<secret2>` (the `pay=` value) |
+
+Check each: `<backend-url>/health` must show `"platform_registered": true`. If it shows false, the platform URL or the key is wrong. Fix the variable; Railway redeploys.
+
+### Step 4. Create the shared ElevenLabs agent (once)
+Follow [`platform/agent/agent_setup.md`](platform/agent/agent_setup.md):
+1. Create an agent, first message `{{first_message}}`.
+2. Paste `platform/agent/base_prompt.md` as the system prompt.
+3. Add the 9 client tools from `platform/agent/tools.json` (all parameters are strings, "wait for response" on).
+4. Copy the agent id into `ELEVENLABS_AGENT_ID` on the platform service (Railway redeploys).
+
+### Step 5. Point the apps at the backends
+Edit `BACKEND_URL` (no trailing slash):
+- `tenants/loan_app/app/config.js` -> loan backend URL (it still has an old URL, change it)
+- `tenants/pay_app/app/config.js` -> pay backend URL
+
+### Step 6. Build the two APKs
 ```bash
 bash platform/sdk/sync.sh                      # copies the host SDK into both apps (already done in the repo)
-cd tenants/loan_app/app && npm install         # edit config.js: BACKEND_URL = loan backend URL
-cd ../../pay_app/app && npm install            # edit config.js: BACKEND_URL = pay backend URL
-npx expo start                                 # run with Expo Go, or build the APK:
-npm install -g eas-cli && eas login && eas build -p android --profile preview
+npm install -g eas-cli && eas login
+cd tenants/loan_app/app && npm install && eas build -p android --profile preview
+cd ../../pay_app/app    && npm install && eas build -p android --profile preview
 ```
-Do the build once per app. The two APKs install side by side (`com.demo.loanvoice`, `com.demo.payvoice`).
+`eas build` prints a download link for each APK. Install both on the phone (`com.demo.loanvoice`, `com.demo.payvoice`). To try without building: `npx expo start` in an app folder and open it in Expo Go.
+
+### Step 7. First device test (also verifies the vendor assumptions)
+See the next section, then run the demo script below.
+
+## Why the device checklist (`docs/SPIKES.md`) exists
+The code was built and tested without an ElevenLabs account or a phone. Five behaviours of the vendor and of Android could only be read from documentation, not run: how the agent accepts tool parameters (S1), whether the `{{...}}` prompt placeholders are filled per conversation (S2), whether live screen updates reach the agent (S3), signed URLs for a private agent (S4), and whether tool calls round-trip inside the Android WebView (S5). The 50 tests cannot prove these because they replace ElevenLabs and the phone with fakes. Each one has a safe fallback in the code, so a "no" costs a small change, not a redesign, but you want to find out on day one. It takes about 15 minutes:
+1. Agent saves with the 9 all-string tools (S1).
+2. Start a conversation; in the log the placeholders are replaced by text (S2).
+3. Open voice in an app; the page log shows `contextual update sent` (S3) and the result of a tool call (S5).
+4. Optional: set `ELEVENLABS_API_KEY` on the platform; voice still connects (S4).
+Tick the boxes in `docs/SPIKES.md`. If one fails, the table there says what to change.
 
 ## Demo script
 | App | Say | What happens |
@@ -83,4 +136,6 @@ Do the build once per app. The two APKs install side by side (`com.demo.loanvoic
 | "Voice not set up" in the panel | `ELEVENLABS_AGENT_ID` missing on the platform |
 | Agent talks but nothing happens | Are all 9 client tools added to the agent with the exact names? The page log shows each call and result |
 | "I can't see which screen the app is on" | The app has not published `context` yet; the dock sends it on load |
+| Railway deploy fails to start | Root Directory or Custom Start Command not set on that service (each service needs its own, see Steps 2 and 3) |
+| Sessions break after a platform redeploy | Set `PLATFORM_SECRET`; without it a new random secret is used on every start |
 | "Microphone is blocked" | Android Settings, Apps, the app, Permissions, Microphone |
