@@ -29,7 +29,7 @@ def test_all_tool_parameters_are_strings():
 def test_tenants_cannot_define_tools():
     for tenant in (ROOT / "tenants").glob("*"):
         assert not list(tenant.rglob("tools.json")), f"{tenant.name} must not define tools"
-        mf = tenant / "manifest.json"
+        mf = tenant / "backend" / "manifest.json"
         if mf.exists():
             assert "tools" not in json.loads(mf.read_text(encoding="utf-8"))
 

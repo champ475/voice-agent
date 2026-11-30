@@ -52,7 +52,7 @@ One awaited gateway round trip per tool call.
 | **Bridge SDK** | ~100 lines on the host side: `register(handler)`, `publishContext(ctx)`, `onPending(cb)`, formatting helpers. Open and auditable, unlike a vendor SDK. | `platform/sdk/` |
 | **Agent assets** | One base prompt, the 9 tool definitions, a setup script. | `platform/agent/` |
 | **Tenant app and backend** | All business data, UI state and rules. Registers handlers. | `tenants/<name>/` |
-| **Manifest** | The only tenant-specific artifact the platform reads. | `tenants/<name>/manifest.json` |
+| **Manifest** | The only tenant-specific artifact the platform reads. | `tenants/<name>/backend/manifest.json` |
 
 ### 2.2 Isolation (unchanged from v1, still required)
 The voice client runs in an isolated WebView, not in the host app's process. A vendor outage or crash costs voice only. The host app has no vendor dependency.

@@ -16,8 +16,8 @@ Design, decisions and alternatives: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.m
 
 ```
 platform/            the product: gateway (FastAPI), voice page, host SDK, agent prompt and tool list, tests
-tenants/loan_app/    customer 1: backend (own data and rules), manifest.json, Expo app
-tenants/pay_app/     customer 2: backend (mock UPI wallet), manifest.json, Expo app
+tenants/loan_app/    customer 1: backend (own data and rules, manifest.json), Expo app
+tenants/pay_app/     customer 2: backend (mock UPI wallet, manifest.json), Expo app
 docs/                architecture v2, implementation plan, vendor assumptions (SPIKES), v1 design
 ```
 

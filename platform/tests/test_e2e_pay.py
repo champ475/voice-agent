@@ -221,7 +221,7 @@ def test_overlimit_and_insufficient_funds_fail_safely(app):
 
 
 def test_app_router_covers_every_manifest_item(stack):
-    m = json.loads((ROOT / "tenants" / "pay_app" / "manifest.json").read_text(encoding="utf-8"))
+    m = json.loads((ROOT / "tenants" / "pay_app" / "backend" / "manifest.json").read_text(encoding="utf-8"))
     js = (ROOT / "tenants" / "pay_app" / "app" / "App.js").read_text(encoding="utf-8")
     start = js.index("createRouter({")
     block = js[start: js.index("}, []);", start)]

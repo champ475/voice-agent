@@ -1,5 +1,5 @@
 // PayDemo: a UPI-payments look-alike (mock data, no real money). It uses the SAME voice SDK and the SAME 9 platform
-// tools as the loan app. Everything voice-related here is: a manifest (../manifest.json), the handlers in `router`
+// tools as the loan app. Everything voice-related here is: a manifest (../backend/manifest.json), the handlers in `router`
 // below, and the published `context`. Nothing in the voice platform was changed for this app.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {

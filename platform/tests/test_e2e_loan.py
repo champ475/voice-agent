@@ -158,7 +158,7 @@ def test_platform_audit_has_no_values(stack):
 
 def test_app_router_covers_every_manifest_item(stack):
     """Every control/action/query/destination the manifest promises has a handler in the app's router."""
-    m = json.loads((ROOT / "tenants" / "loan_app" / "manifest.json").read_text(encoding="utf-8"))
+    m = json.loads((ROOT / "tenants" / "loan_app" / "backend" / "manifest.json").read_text(encoding="utf-8"))
     js = (ROOT / "tenants" / "loan_app" / "app" / "App.js").read_text(encoding="utf-8")
     block = js[js.index("createRouter({"): js.index("}, [api]);")]
     for group in ("controls", "actions", "queries", "destinations"):

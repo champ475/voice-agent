@@ -11,7 +11,7 @@ import httpx
 
 PLATFORM_URL = os.getenv("PLATFORM_URL", "").rstrip("/")
 TENANT_KEY = os.getenv("PLATFORM_TENANT_KEY", "")
-MANIFEST = json.loads((Path(__file__).resolve().parent.parent / "manifest.json").read_text(encoding="utf-8"))
+MANIFEST = json.loads((Path(__file__).resolve().parent / "manifest.json").read_text(encoding="utf-8"))
 
 state = {"registered": False}
 
