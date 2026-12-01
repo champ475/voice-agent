@@ -20,6 +20,11 @@
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       }
+    },
+    "extra": {
+      "eas": {
+        "projectId": "aafdb148-8b38-41e1-bd75-f36ee8f488b4"
+      }
     }
   }
 }

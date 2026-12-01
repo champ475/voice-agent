@@ -77,7 +77,7 @@ function useLoan() {
   useEffect(() => {
     let ws, closed = false, retry = 0, timer;
     const connect = () => {
-      ws = new WebSocket(WS_URL);
+      try { ws = new WebSocket(WS_URL); } catch (e) { setError("Bad WS_URL: " + e.message); return; }
       ws.onopen = () => { retry = 0; setLive(true); };
       ws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.type === "state") setState(m.state); };
       ws.onclose = () => { setLive(false); if (!closed) timer = setTimeout(connect, Math.min(5000, 1000 * ++retry)); };
@@ -216,7 +216,7 @@ function ResultView({ state, call }) {
 }
 
 // One dialog for both paths: the Continue/Exit buttons (touch) and a confirmation requested by voice.
-function ConfirmDialog({ dlg }) {
+function ConfirmDialog({ dlg, voiceOpen }) {
   const pending = dlg;
   return (
     <Modal transparent visible={!!pending} animationType="fade" onRequestClose={() => dlg?.onCancel()}>
@@ -428,7 +428,7 @@ function Main() {
         </View>
       )}
 
-      <ConfirmDialog dlg={dlg} />
+      <ConfirmDialog dlg={dlg} voiceOpen={voiceOpen} />
     </View>
   );
 }

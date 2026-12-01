@@ -22,7 +22,11 @@ const inr = (n) => {
 const rupees = (n) => Number(n).toLocaleString("en-IN") + " rupees";
 
 // ---------- this app's own backend ----------
-const get = async (p) => (await fetch(BACKEND_URL + p)).json();
+const get = async (p) => {
+  const r = await fetch(BACKEND_URL + p);
+  if (!r.ok) throw new Error("Server answered HTTP " + r.status + " for " + p + " (check BACKEND_URL in config.js)");
+  return r.json();
+};
 const post = async (p, b) =>
   (await fetch(BACKEND_URL + p, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(b || {}) })).json();
 
@@ -268,7 +272,7 @@ function Main() {
   const dockHeight = Math.min(300, Math.max(230, Math.round(height * 0.33)));
 
   const notice = useCallback((m) => { setToast(m); setTimeout(() => setToast(null), 2500); }, []);
-  const refreshHome = useCallback(async () => { try { setHome(await get("/api/home")); setError(null); } catch (e) { setError(String((e && e.message) || e)); } }, []);
+  const refreshHome = useCallback(async () => { try { const h = await get("/api/home"); if (!h || !h.user) throw new Error("Unexpected /api/home reply (wrong BACKEND_URL?)"); setHome(h); setError(null); } catch (e) { setError(String((e && e.message) || e)); } }, []);
   useEffect(() => { refreshHome(); const t = setInterval(() => { if (!home) refreshHome(); }, 4000); return () => clearInterval(t); }, [home === null]);
 
   // ---- navigation ----
