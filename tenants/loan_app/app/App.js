@@ -49,11 +49,22 @@ function useLoan() {
   }, []);
 
   // one code path to the backend for touch AND voice; `source` only labels the activity feed
+  // A request can hang on a stale mobile connection: abort after 8 s, and retry once only for calls that
+  // are safe to repeat (setting the same amount/offer, reads). Stays under the voice page's 20 s limit.
+  const RETRY_SAFE = ["/api/amount", "/api/select", "/api/details", "/api/compare", "/api/all-offers", "/api/back"];
   const api = useCallback(async (path, body, source = "app") => {
-    const r = await fetch(BACKEND_URL + path, {
-      method: "POST", headers: { "Content-Type": "application/json", "X-Source": source }, body: JSON.stringify(body || {}),
-    });
-    const j = await r.json();
+    const once = async () => {
+      const ctl = new AbortController();
+      const t = setTimeout(() => ctl.abort(), 8000);
+      try {
+        const r = await fetch(BACKEND_URL + path, {
+          method: "POST", headers: { "Content-Type": "application/json", "X-Source": source }, body: JSON.stringify(body || {}), signal: ctl.signal,
+        });
+        return await r.json();
+      } finally { clearTimeout(t); }
+    };
+    let j;
+    try { j = await once(); } catch (e) { if (!RETRY_SAFE.includes(path)) throw e; j = await once(); }
     if (j.state) setState(j.state);
     return j;
   }, []);

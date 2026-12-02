@@ -63,7 +63,7 @@
   // ---------------------------------------------------------------------------------------------
   const TOOLS = ["get_context", "set_control", "adjust_control", "perform_action", "navigate", "query", "explain", "confirm", "cancel"];
   const TOKEN = new URLSearchParams(location.hash.slice(1)).get("token");
-  const HOST_TIMEOUT_MS = 8000;
+  const HOST_TIMEOUT_MS = 20000;   // must exceed the app's own fetch timeout + retry (about 16 s worst case)
   const forced = new URLSearchParams(location.search).get("conn");
   const ORDER = forced === "websocket" ? ["websocket", "webrtc"] : ["webrtc", "websocket"];
   const $ = (id) => document.getElementById(id);
@@ -93,13 +93,18 @@
 
   // ---- API ----
   async function api(path, body) {
-    const r = await fetch(path, {
-      method: body ? "POST" : "GET",
-      headers: { Authorization: "Bearer " + TOKEN, "Content-Type": "application/json" },
-      body: body ? JSON.stringify(body) : undefined,
-    });
-    if (!r.ok) throw new Error("HTTP " + r.status + " " + path);
-    return r.json();
+    const ctl = new AbortController();
+    const t = setTimeout(() => ctl.abort(), 15000);
+    try {
+      const r = await fetch(path, {
+        method: body ? "POST" : "GET",
+        headers: { Authorization: "Bearer " + TOKEN, "Content-Type": "application/json" },
+        body: body ? JSON.stringify(body) : undefined,
+        signal: ctl.signal,
+      });
+      if (!r.ok) throw new Error("HTTP " + r.status + " " + path);
+      return r.json();
+    } finally { clearTimeout(t); }
   }
 
   // ---- host app bridge (React Native WebView, or a parent window on the web) ----
@@ -124,7 +129,7 @@
     if (!hasHost) return Promise.resolve({ status: "failed", spoken: "The app is not connected to the voice page." });
     const id = Math.random().toString(36).slice(2);
     return new Promise((resolve) => {
-      const t = setTimeout(() => { waiters.delete(id); resolve({ status: "failed", spoken: "The app did not respond in time. Nothing may have happened; check the screen." }); }, HOST_TIMEOUT_MS);
+      const t = setTimeout(() => { waiters.delete(id); resolve({ status: "failed", spoken: "The app was slow to respond. The action may or may not have happened; check the screen before trying again." }); }, HOST_TIMEOUT_MS);
       waiters.set(id, (r) => { clearTimeout(t); resolve(r); });
       hostSend({ type: "call", id, call });
     });

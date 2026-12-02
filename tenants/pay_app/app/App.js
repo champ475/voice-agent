@@ -22,13 +22,24 @@ const inr = (n) => {
 const rupees = (n) => Number(n).toLocaleString("en-IN") + " rupees";
 
 // ---------- this app's own backend ----------
-const get = async (p) => {
-  const r = await fetch(BACKEND_URL + p);
+// A request can hang on a stale mobile connection. Abort it after `ms` and, for safe (idempotent)
+// requests only, retry once on a fresh connection. Must stay well under the voice page's 20 s limit.
+const fetchT = async (url, opts, ms) => {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), ms);
+  try { return await fetch(url, { ...opts, signal: ctl.signal }); } finally { clearTimeout(t); }
+};
+const withRetry = async (fn, retry) => {
+  try { return await fn(); } catch (e) { if (!retry) throw e; return fn(); }
+};
+const get = (p) => withRetry(async () => {
+  const r = await fetchT(BACKEND_URL + p, undefined, 6000);
   if (!r.ok) throw new Error("Server answered HTTP " + r.status + " for " + p + " (check BACKEND_URL in config.js)");
   return r.json();
-};
-const post = async (p, b) =>
-  (await fetch(BACKEND_URL + p, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(b || {}) })).json();
+}, true);
+// retry only for read-only calls such as /api/resolve; never for calls that move money or change state
+const post = (p, b, retry = false) => withRetry(async () =>
+  (await fetchT(BACKEND_URL + p, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(b || {}) }, 8000)).json(), retry);
 
 // ---------- small pieces ----------
 function Tile({ icon, label, onPress }) {
@@ -349,7 +360,7 @@ function Main() {
       actions: {
         // The platform already got the user's yes. The PIN is still tap-only: we open the PIN screen and stop.
         send_money: async ({ to, amount, note }) => {
-          const who = await post("/api/resolve", { to });
+          const who = await post("/api/resolve", { to }, true);
           if (!who.ok) return failed(`I could not find ${to}. Say a saved contact name or a 10 digit mobile number.`);
           if (!(amount >= 1 && amount <= 100000)) return failed("The amount must be between 1 and 1 lakh rupees.");
           A.current.setForm({ to: who.name, mobile: who.mobile, name: who.name, amount: String(amount), note: note || "" });
